@@ -140,6 +140,9 @@ function mergeFields(base, mine, theirs, m, skip) {
 }
 // a list: additions from both sides stay, removals from either side stick
 function mergeList(base, mine, theirs, keyOf, item, m) {
+  // only one side touched it: take that side exactly, order included
+  if (same(theirs, base)) return mine || [];
+  if (same(mine, base)) return theirs || [];
   const index = (list) => { const seen = {}; return new Map((list || []).map((x) => { const k = keyOf(x); seen[k] = (seen[k] || 0) + 1; return [`${k}#${seen[k]}`, x]; })); };
   const B = index(base), M = index(mine), T = index(theirs);
   const common = (A, C) => [...A.keys()].filter((k) => C.has(k));

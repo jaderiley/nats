@@ -98,6 +98,9 @@ function phone(srv, name, opts = {}) {
 }
 const settle = async (n = 30) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 
+// read and write now; the old app had no single call for it
+const SYNC = 'typeof sync === "function" ? sync() : pull().then(flush)';
+
 // helpers that do what a tap does
 const addEx = (t, day, name) => t.run(`(() => { const d = getDay('${day}'); d.exercises.push(mkEx(d, ${JSON.stringify(name)})); savePlan(); })()`);
 const rmEx = (t, day, id) => t.run(`removeEx('${day}', '${id}')`);
@@ -165,7 +168,7 @@ cases['1 a phone still on the old app overwrites; the next new phone puts it bac
   addEx(a, 'tue', 'Newer move'); await settle();
   B.reconnect(); await settle();
   assert(!serverNames(srv, 'tue').includes('Newer move'), 'the old app does overwrite');
-  a.timers.forEach((f) => f()); a.run('sync()'); await settle();
+  a.timers.forEach((f) => f()); a.run(SYNC); await settle();
   assert(serverNames(srv, 'tue').includes('Newer move'), 'put back');
 };
 
@@ -212,7 +215,7 @@ for (const way of ['reconnect', 'restart', 'backup']) {
     const id = finish(a, 'mon'); await settle();
     assert(srv.sessions.has(id));
     A.offline(); srv.hook = null;
-    b.run('sync()'); await settle(); b.run(`undoWorkout('${id}')`); await settle();
+    b.run(SYNC); await settle(); b.run(`undoWorkout('${id}')`); await settle();
     let t = a;
     for (let i = 0; i < 2; i++) {
       if (way === 'restart') { A.close(); A.online = true; t = A.open(); }
@@ -230,7 +233,7 @@ cases['3 rejected add then Undo stays gone after Back up'] = async () => {
   srv.hook = (r) => (r.method === 'POST' && r.url.includes('/sessions') ? { status: 400 } : null);
   const id = finish(a, 'mon'); await settle();
   assert.strictEqual(a.run('FAILED.length'), 1);
-  a.run('sync()'); await settle();
+  a.run(SYNC); await settle();
   assert(ids(a, 'SESSIONS').includes(id), 'a refused row stays on the phone');
   a.run(`undoWorkout('${id}')`); await settle(); srv.hook = null;
   a.run('retrySync()'); await settle();
@@ -238,7 +241,7 @@ cases['3 rejected add then Undo stays gone after Back up'] = async () => {
 };
 cases['3 undoing the only session: a stale phone does not upload it again'] = async () => {
   const { srv, A, a, b } = await pair();
-  const id = finish(a, 'mon'); await settle(); b.run('sync()'); await settle();
+  const id = finish(a, 'mon'); await settle(); b.run(SYNC); await settle();
   A.offline(); b.run(`undoWorkout('${id}')`); await settle();
   A.reconnect(); await settle();
   assert.strictEqual(srv.sessions.size, 0); assert.deepStrictEqual(ids(a, 'SESSIONS'), []);
@@ -279,7 +282,7 @@ for (const action of ['undo', 'finish', 'both']) {
 
 cases['6 reconnect reads; a failed refresh is not shown as backed up'] = async () => {
   const { srv, A, a, b } = await pair();
-  const mon = finish(a, 'mon'); log(a, 5); await settle(); b.run('sync()'); await settle();
+  const mon = finish(a, 'mon'); log(a, 5); await settle(); b.run(SYNC); await settle();
   A.offline();
   b.run(`undoWorkout('${mon}')`); finish(b, 'tue'); log(b, 15); await settle();
   srv.hook = (r) => (r.phone === 'A' ? { status: 503 } : null);
@@ -306,7 +309,7 @@ cases['7 plan reply lost, another phone removes it, then this phone comes back']
   srv.hook = (r) => (r.phone === 'A' && r.method === 'PATCH' ? { lose: true } : null);
   addEx(a, 'mon', 'Short lived'); await settle();
   A.offline(); srv.hook = null; addEx(a, 'tue', 'Still waiting');
-  b.run('sync()'); await settle(); rmEx(b, 'mon', 'short-lived'); await settle();
+  b.run(SYNC); await settle(); rmEx(b, 'mon', 'short-lived'); await settle();
   A.close(); A.online = true; A.open(); await settle();
   assert(!serverNames(srv, 'mon').includes('Short lived'), 'stays removed');
   assert(serverNames(srv, 'tue').includes('Still waiting'));
@@ -328,6 +331,13 @@ cases['7 an edit typed while a write is in the air is not lost'] = async () => {
   addEx(a, 'mon', 'Second'); release(); srv.hook = null; await settle(80);
   assert(serverNames(srv, 'mon').includes('Second') && names(a, 'mon').includes('Second'));
   assert.strictEqual(a.run('PENDING.length'), 0);
+};
+
+cases['7 one side reordering keeps its order exactly'] = async () => {
+  const { srv, a } = await pair();
+  addEx(a, 'sat', 'Second'); await settle();
+  a.run(`getDay('sat').exercises.unshift({ id: 'first', name: 'First' }); savePlan()`); await settle();
+  assert.deepStrictEqual(serverNames(srv, 'sat'), ['First', 'Seed move', 'Second']);
 };
 
 /* ── random interleavings ── */
@@ -370,7 +380,7 @@ async function random(seed) {
     } else if (what === 'offline') p.offline();
     else if (what === 'online') p.reconnect();
     else if (what === 'restart') { p.close(); p.open(); }
-    else if (what === 'sync') t.run('sync()');
+    else if (what === 'sync') t.run(SYNC);
     else if (what === 'tick') t.timers.forEach((f) => f());
     else if (gates.length) gates.splice(rnd(gates.length), 1)[0]();
     await settle(rnd(4));
@@ -378,7 +388,7 @@ async function random(seed) {
   srv.hook = null;
   for (let i = 0; i < 4; i++) {
     gates.splice(0).forEach((g) => g());
-    for (const p of phones) { if (!p.tabs.length) p.open(); p.online = true; p.tabs.forEach((t) => t.deliver()); p.tabs[0].run('sync()'); await settle(80); }
+    for (const p of phones) { if (!p.tabs.length) p.open(); p.online = true; p.tabs.forEach((t) => t.deliver()); p.tabs[0].run(SYNC); await settle(80); }
   }
   const why = `seed ${seed}: ${trace.join(' ')}`;
   const plan = ['mon', 'tue'].flatMap((d) => serverNames(srv, d));
