@@ -7,7 +7,7 @@
 /* ── config ── */
 const SB_URL = 'https://vvwcoixzelxabsoopfgi.supabase.co';
 const SB_KEY = 'sb_publishable_medZIxUFr1VOZMti1HUybQ_u4aWIRfl';
-const LS = { plan: 'nl_plan', logs: 'nl_logs', sessions: 'nl_sessions', pending: 'nl_pending', active: 'nl_active', synced: 'nl_last_sync', failed: 'nl_failed' };
+const LS = { plan: 'nl_plan', logs: 'nl_logs', sessions: 'nl_sessions', pending: 'nl_pending', active: 'nl_active', synced: 'nl_last_sync', failed: 'nl_failed', base: 'nl_plan_base', deleted: 'nl_deleted', conflicts: 'nl_conflicts', device: 'nl_device' };
 
 /* ── default plan (Monday is Nats' real list; Tue–Fri are sensible
       starters — everything is editable in the app) ── */
@@ -76,15 +76,120 @@ function mondayOf(date) {
 const load = (k, fb) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? fb; } catch { return fb; } };
 const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
+/* Storage is shared by every open tab, so memory is only a copy of it: each change
+   re-reads first, applies itself, then writes, all in one synchronous step. */
 let PLAN = load(LS.plan, null);
-let LOGS = load(LS.logs, []);
-let SESSIONS = load(LS.sessions, []);
-let PENDING = load(LS.pending, []);
-let FAILED = load(LS.failed, []); // ops the cloud permanently rejected — quarantined, never lost
+let PLAN_SEEN = load(LS.plan, null); // the stored plan as this tab last read or wrote it
 let ACTIVE = load(LS.active, null); // {dayId, startedAt, done:[]}
+let LOGS, SESSIONS, PENDING, FAILED, DELETED, BASE;
+// FAILED = ops the cloud permanently rejected (quarantined, never lost)
+// DELETED = ids she removed {id: when}; shared through the plan row so no phone re-adds them
+// BASE = the plan this phone and the cloud last agreed on, for merging edits
 let SYNC_STATE = navigator.onLine ? 'pending' : 'offline';
 
-function persistAll() { save(LS.logs, LOGS); save(LS.sessions, SESSIONS); save(LS.pending, PENDING); if (PLAN) save(LS.plan, PLAN); }
+const isAdd = (op) => op.t === 'log' || op.t === 'session';
+const isDel = (op) => op.t === 'dellog' || op.t === 'delsession';
+const opKey = (op) => `${op.t}:${op.row ? op.row.id : op.id || ''}`;
+function bury(ids) {
+  for (const id in ids) if (!DELETED[id]) DELETED[id] = ids[id];
+  const all = Object.keys(DELETED);
+  if (all.length > 2000) all.sort((a, b) => DELETED[a].localeCompare(DELETED[b])).slice(0, all.length - 2000).forEach((id) => delete DELETED[id]);
+}
+function reloadRows() {
+  LOGS = load(LS.logs, []);
+  SESSIONS = load(LS.sessions, []);
+  PENDING = load(LS.pending, []);
+  FAILED = load(LS.failed, []);
+  DELETED = load(LS.deleted, {});
+  BASE = load(LS.base, null);
+  // a delete queued by an older version of the app has no tombstone yet
+  PENDING.forEach((p) => { if (isDel(p)) bury({ [p.id]: new Date().toISOString() }); });
+}
+function reloadPlan() {
+  const p = load(LS.plan, null);
+  if (p) { PLAN = p; PLAN_SEEN = clone(p); }
+}
+function storePlan() { save(LS.plan, PLAN); PLAN_SEEN = clone(PLAN); }
+// Order matters if the phone dies halfway: the record of the change goes first.
+function persistRows() { save(LS.deleted, DELETED); save(LS.pending, PENDING); save(LS.failed, FAILED); save(LS.logs, LOGS); save(LS.sessions, SESSIONS); }
+
+/* ── plan merge ── */
+const clone = (v) => (v === undefined || v === null ? v : JSON.parse(JSON.stringify(v)));
+// the database reorders object keys, so compare with keys sorted
+const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((n) => [n, x[n]])) : x));
+const same = (a, b) => canon(a) === canon(b);
+const content = (p) => ({ days: p.days, templates: p.templates || [] });
+const ts = (iso) => Date.parse(iso || '') || 0;
+const nextStamp = (...after) => new Date(Math.max(Date.now(), ...after.map((a) => (a ? ts(a) + 1 : 0)))).toISOString();
+
+// one value: whoever changed it wins; if both did, the newer edit wins and we note it
+function pick3(base, mine, theirs, m) {
+  if (same(mine, theirs) || same(theirs, base)) return mine;
+  if (same(mine, base)) return theirs;
+  m.lost = true;
+  return m.mineNewer ? mine : theirs;
+}
+function mergeFields(base, mine, theirs, m, skip) {
+  const out = {};
+  for (const k of new Set([...Object.keys(mine), ...Object.keys(theirs)])) {
+    if (k === skip) continue;
+    const v = pick3((base || {})[k], mine[k], theirs[k], m);
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+// a list: additions from both sides stay, removals from either side stick
+function mergeList(base, mine, theirs, keyOf, item, m) {
+  const index = (list) => { const seen = {}; return new Map((list || []).map((x) => { const k = keyOf(x); seen[k] = (seen[k] || 0) + 1; return [`${k}#${seen[k]}`, x]; })); };
+  const B = index(base), M = index(mine), T = index(theirs);
+  const common = (A, C) => [...A.keys()].filter((k) => C.has(k));
+  const iMoved = !same(common(M, B), common(B, M));
+  const order = new Set(iMoved ? [...M.keys(), ...T.keys()] : [...T.keys(), ...M.keys()]);
+  const out = [];
+  for (const k of order) {
+    const b = B.get(k), x = M.get(k), y = T.get(k);
+    if (x && y) out.push(item(b, x, y, m));
+    else if (!b) out.push(x || y);
+    else if (!same(x || y, b)) { m.lost = true; out.push(x || y); } // edited here, removed there: keep it
+  }
+  return out;
+}
+function mergeDay(base, mine, theirs, m) {
+  const day = mergeFields(base, mine, theirs, m, 'exercises');
+  day.exercises = mergeList(base && base.exercises, mine.exercises, theirs.exercises, (e) => e.id, (b, x, y) => mergeFields(b, x, y, m), m);
+  return day;
+}
+const isStarter = (p) => same(content(migratePlan(clone(p))), content(migratePlan(defaultPlan())));
+function mergePlan(base, mine, theirs, mineNewer) {
+  const m = { mineNewer, lost: false };
+  mine = migratePlan(clone(mine)); theirs = migratePlan(clone(theirs));
+  if (!base) {
+    // Nothing to compare against (a queue left by the older app). The untouched
+    // starter plan is never an edit; otherwise the newer whole plan wins.
+    if (isStarter(mine)) return { plan: theirs, lost: false };
+    return { plan: mineNewer ? mine : theirs, lost: !same(content(mine), content(theirs)) };
+  }
+  base = migratePlan(clone(base));
+  const plan = mergeFields(base, mine, theirs, m, 'days');
+  plan.days = mergeList(base.days, mine.days, theirs.days, (d) => d.id, mergeDay, m);
+  plan.templates = mergeList(base.templates, mine.templates, theirs.templates, (t) => t.name, (b, x, y) => pick3(b, x, y, m), m);
+  plan.templatesSeeded = !!(mine.templatesSeeded || theirs.templatesSeeded);
+  return { plan, lost: m.lost };
+}
+// the plan that lost a clash is kept on the phone and goes out with "Download my data"
+function keepConflict(plan) {
+  const list = load(LS.conflicts, []);
+  list.push({ at: new Date().toISOString(), plan });
+  save(LS.conflicts, list.slice(-10));
+  toast('Your plan was changed in two places. Kept the newest change 💗');
+}
+
+reloadRows();
+
+// names this phone inside the plan row, so it can tell later that a write whose
+// reply never arrived did get there, even after another phone has written since
+const ME = load(LS.device, null) || uuid();
+save(LS.device, ME);
 
 /* ── data accessors ── */
 const getDay = (id) => PLAN.days.find((d) => d.id === id);
@@ -248,45 +353,58 @@ function bump(id, delta) {
 
 /* ── mutations (always local-first, then queued for sync) ── */
 function savePlan() {
-  PLAN.updatedAt = new Date().toISOString();
-  save(LS.plan, PLAN);
+  reloadRows();
+  const stored = load(LS.plan, null);
+  // first edit on a plan that was never synced: remember what it looked like before
+  if (!BASE && stored && stored.updatedAt === EPOCH) { BASE = { plan: stored, stamp: EPOCH }; save(LS.base, BASE); }
+  // another tab saved since we read: keep its change as well as ours
+  if (stored && PLAN_SEEN && !same(content(stored), content(PLAN_SEEN))) {
+    const r = mergePlan(PLAN_SEEN, PLAN, stored, true);
+    PLAN = r.plan; if (r.lost) keepConflict(stored);
+  }
+  PLAN.updatedAt = nextStamp(stored && stored.updatedAt, BASE && BASE.stamp);
   PENDING = PENDING.filter((p) => p.t !== 'plan').concat([{ t: 'plan' }]);
-  save(LS.pending, PENDING); flush();
+  save(LS.pending, PENDING); storePlan(); flush();
 }
 function addLog(exId, weight, reps, dateISO) {
   const row = { id: uuid(), exercise_id: exId, logged_at: dateISO, weight, reps: reps || null, sets: null, note: null, created_at: new Date().toISOString() };
+  reloadRows();
   const prevBest = bestLog(exId);
   LOGS.push(row);
   PENDING.push({ t: 'log', row });
-  persistAll(); flush();
+  persistRows(); flush();
   return !prevBest || Number(weight) > Number(prevBest.weight); // is PR?
 }
 function addCardioLog(exId, minutes, steps, dateISO) {
   const row = { id: uuid(), exercise_id: exId, logged_at: dateISO, weight: null, reps: null, sets: null, note: JSON.stringify({ min: minutes, steps }), created_at: new Date().toISOString() };
+  reloadRows();
   const prevBest = bestCardio(exId);
   LOGS.push(row);
   PENDING.push({ t: 'log', row });
-  persistAll(); flush();
+  persistRows(); flush();
   const pace = minutes ? steps / minutes : 0;
   return !prevBest || pace > prevBest.c.pace; // faster pace = PR
 }
-function deleteLog(id) {
+function remove(id, t) {
+  reloadRows();
+  bury({ [id]: new Date().toISOString() });
+  const isIt = (p) => p && p.row && p.row.id === id;
+  PENDING = PENDING.filter((p) => !isIt(p)).concat([{ t, id }]);
+  FAILED = FAILED.filter((f) => !isIt(f.op));
   LOGS = LOGS.filter((l) => l.id !== id);
-  PENDING = PENDING.filter((p) => !(p.t === 'log' && p.row.id === id)).concat([{ t: 'dellog', id }]);
-  persistAll(); flush();
+  SESSIONS = SESSIONS.filter((s) => s.id !== id);
+  persistRows(); flush();
 }
+function deleteLog(id) { remove(id, 'dellog'); }
 function addSession(dayId, done) {
   const row = { id: uuid(), day_id: dayId, completed_at: new Date().toISOString(), duration_min: null, exercises_done: done };
+  reloadRows();
   SESSIONS.push(row);
   PENDING.push({ t: 'session', row });
-  persistAll(); flush();
+  persistRows(); flush();
   return row;
 }
-function deleteSession(id) {
-  SESSIONS = SESSIONS.filter((s) => s.id !== id);
-  PENDING = PENDING.filter((p) => !(p.t === 'session' && p.row.id === id)).concat([{ t: 'delsession', id }]);
-  persistAll(); flush();
-}
+function deleteSession(id) { remove(id, 'delsession'); }
 
 /* ── sync engine (Supabase PostgREST, no SDK) ── */
 /* Device key (2026-10-10). The publishable key above is public, so on its own it
@@ -301,18 +419,25 @@ async function sb(path, opts = {}) {
   // No key yet: behave like "offline" (status 0 = transient) so nothing queued is
   // quarantined or dropped; it all goes up once the key is entered.
   if (!DEVICE_KEY) { const e = new Error('sb no device key'); e.status = 0; throw e; }
-  const res = await fetch(`${SB_URL}/rest/v1/${path}`, {
-    ...opts,
-    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'x-nats-key': DEVICE_KEY, 'Content-Type': 'application/json', ...(opts.headers || {}) },
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    const err = new Error(`sb ${res.status} ${body.slice(0, 200)}`);
-    err.status = res.status; // callers need this to tell "retry later" from "never"
-    throw err;
-  }
-  const text = await res.text();
-  return text ? JSON.parse(text) : null;
+  // a request that hangs would hold the sync lock for every tab
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20e3);
+  try {
+    const res = await fetch(`${SB_URL}/rest/v1/${path}`, {
+      cache: 'no-store',
+      signal: ctl.signal,
+      ...opts,
+      headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'x-nats-key': DEVICE_KEY, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      const err = new Error(`sb ${res.status} ${body.slice(0, 200)}`);
+      err.status = res.status; // callers need this to tell "retry later" from "never"
+      throw err;
+    }
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  } finally { clearTimeout(timer); }
 }
 
 /* A 4xx (other than a timeout or a rate-limit) means the cloud will NEVER accept
@@ -323,7 +448,6 @@ async function sb(path, opts = {}) {
 const isPermanent = (e) => e && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
 
 function pushOp(op) {
-  if (op.t === 'plan') return sb('plan', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([{ id: 1, data: PLAN, updated_at: PLAN.updatedAt }]) });
   if (op.t === 'log') return sb('logs', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
   if (op.t === 'dellog') return sb(`logs?id=eq.${op.id}`, { method: 'DELETE' });
   if (op.t === 'session') return sb('sessions', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
@@ -334,98 +458,211 @@ function pushOp(op) {
 function syncState() {
   if (!navigator.onLine) return 'offline';
   if (FAILED.length) return 'error';
-  return PENDING.length ? 'pending' : 'ok';
+  return PENDING.length || READ_FAILED ? 'pending' : 'ok';
 }
 
-let flushing = false;
-async function flush() {
-  if (flushing || !PENDING.length || !navigator.onLine) { setSync(syncState()); return; }
-  flushing = true;
-  setSync('pending');
-  try {
-    while (PENDING.length) {
-      const op = PENDING[0];
-      try {
-        await pushOp(op);
-      } catch (e) {
-        if (!isPermanent(e)) throw e; // transient (offline, 5xx) — keep the queue, retry later
-        FAILED.push({ op, status: e.status, why: String(e.message || ''), at: new Date().toISOString() });
-        if (FAILED.length > 200) FAILED.splice(0, FAILED.length - 200);
-        save(LS.failed, FAILED);
-      }
-      // Remove THIS op by identity — not shift(). If a rapid savePlan() replaced the
-      // plan marker while we were pushing, `op` is no longer in PENDING, so we leave the
-      // newer marker for the loop to re-push (fixes a lost-update race on fast edits).
-      const idx = PENDING.indexOf(op);
-      if (idx >= 0) PENDING.splice(idx, 1);
-      save(LS.pending, PENDING);
+/* One sync = read the cloud, fold it into what is on the phone, then write. Never
+   write blind: the plan row is only changed if it is still the one we just read. */
+let READ_FAILED = false, LAST_READ = 0, running = null, again = false;
+const withLock = (fn) => (navigator.locks ? navigator.locks.request('nl-sync', fn) : fn());
+const unsent = (row) => Object.keys(DELETED).filter((id) => !((row && row.data && row.data.deleted) || {})[id]);
+
+function mergeRows(local, remote, kind) {
+  const delKind = kind === 'log' ? 'dellog' : 'delsession';
+  const waiting = PENDING.concat(FAILED.map((f) => f.op)).filter((p) => p && p.t === kind).map((p) => p.row);
+  const rows = remote || [];
+  // SAFETY: an empty cloud table against a phone full of history is never
+  // "she deleted everything" — it's a rotated key, a wiped table, or a
+  // restored project. Keep the phone's copy (it's the real record) and push
+  // it back up, rather than deleting her training history to match.
+  if (!rows.length && local.length) {
+    const queued = new Set(waiting.map((r) => r.id));
+    const keep = local.filter((r) => !DELETED[r.id]);
+    keep.forEach((r) => { if (!queued.has(r.id)) PENDING.push({ t: kind, row: r }); });
+    return keep;
+  }
+  const map = new Map();
+  rows.forEach((r) => map.set(r.id, r));
+  waiting.forEach((r) => { if (!map.has(r.id)) map.set(r.id, r); });
+  // a row someone removed but an old retry put back: take it out again
+  rows.forEach((r) => { if (DELETED[r.id] && !PENDING.some((p) => p.t === delKind && p.id === r.id)) PENDING.push({ t: delKind, id: r.id }); });
+  return [...map.values()].filter((r) => !DELETED[r.id]);
+}
+
+function reconcile(row, logRows, sesRows) {
+  reloadRows(); reloadPlan(); // after the reads: anything done meanwhile counts
+  if (row && row.data) {
+    bury(row.data.deleted || {});
+    const theirs = migratePlan(clone(row.data));
+    delete theirs.deleted; delete theirs.writes;
+    theirs.updatedAt = row.updated_at;
+    // a write of ours that got there but whose reply we missed is what we both knew last
+    if (BASE && BASE.sent) {
+      const got = (row.data.writes || {})[ME] === BASE.sent.stamp || ts(BASE.sent.stamp) === ts(row.updated_at);
+      if (got) BASE = { plan: BASE.sent.plan, stamp: BASE.sent.stamp };
+      else delete BASE.sent;
     }
-    if (!FAILED.length) save(LS.synced, new Date().toISOString());
+    const dirty = PENDING.some((p) => p.t === 'plan');
+    // older than what we last agreed on = something overwrote it blind
+    const overwritten = BASE && ts(row.updated_at) < ts(BASE.stamp);
+    const adopt = () => { PLAN = theirs; BASE = { plan: theirs, stamp: row.updated_at }; };
+    if (overwritten) {
+      if (!same(content(theirs), content(PLAN))) {
+        keepConflict(theirs);
+        if (!dirty) PENDING.push({ t: 'plan' });
+        PLAN.updatedAt = nextStamp(BASE.stamp);
+      }
+    } else if (dirty) {
+      const r = mergePlan(BASE && BASE.plan, PLAN, theirs, ts(PLAN.updatedAt) > ts(row.updated_at));
+      if (r.lost) keepConflict(ts(PLAN.updatedAt) > ts(row.updated_at) ? theirs : PLAN);
+      const newer = PLAN.updatedAt;
+      PLAN = r.plan;
+      if (same(content(PLAN), content(theirs))) { PENDING = PENDING.filter((p) => p.t !== 'plan'); adopt(); }
+      else { PLAN.updatedAt = nextStamp(newer, row.updated_at); BASE = { plan: theirs, stamp: row.updated_at }; }
+    } else if (BASE ? ts(row.updated_at) > ts(BASE.stamp) : ts(row.updated_at) >= ts(PLAN.updatedAt) || isStarter(PLAN)) {
+      adopt();
+    }
+    save(LS.base, BASE); storePlan();
+  }
+  // rows of a deleted id never go up again
+  PENDING = PENDING.filter((p) => !(isAdd(p) && DELETED[p.row.id]));
+  FAILED = FAILED.filter((f) => !(f.op && f.op.row && DELETED[f.op.row.id]));
+  LOGS = mergeRows(LOGS, logRows, 'log');
+  SESSIONS = mergeRows(SESSIONS, sesRows, 'session');
+  persistRows();
+}
+
+/* Write the plan row (her plan and/or the deleted ids). false = someone else
+   wrote first, so read again. */
+async function writePlan(row) {
+  const dirty = PENDING.some((p) => p.t === 'plan');
+  if (row && !dirty && !unsent(row).length) return true;
+  const sending = !row || dirty;
+  const plan = sending ? clone(PLAN) : clone(row.data);
+  const stamp = !row ? plan.updatedAt : dirty ? nextStamp(row.updated_at, PLAN.updatedAt) : new Date(ts(row.updated_at) + 1).toISOString();
+  plan.updatedAt = stamp; delete plan.deleted; delete plan.writes;
+  const writes = { ...((row && row.data.writes) || {}) };
+  if (sending) writes[ME] = stamp;
+  const data = { ...plan, deleted: DELETED, writes };
+  if (BASE && sending) { BASE.sent = { plan, stamp }; save(LS.base, BASE); }
+  const headers = { Prefer: 'return=representation' };
+  let wrote;
+  if (row) {
+    wrote = await sb(`plan?id=eq.1&updated_at=eq.${encodeURIComponent(row.updated_at)}`, { method: 'PATCH', headers, body: JSON.stringify({ data, updated_at: stamp }) });
+  } else {
+    headers.Prefer += ',resolution=ignore-duplicates'; // create only, never replace
+    wrote = await sb('plan', { method: 'POST', headers, body: JSON.stringify([{ id: 1, data, updated_at: stamp }]) });
+  }
+  if (!wrote || !wrote.length) { if (BASE && BASE.sent) { delete BASE.sent; save(LS.base, BASE); } return false; }
+  reloadRows(); reloadPlan();
+  if (sending || (BASE && ts(BASE.stamp) === ts(row.updated_at))) {
+    BASE = { plan: sending ? plan : BASE.plan, stamp };
+    save(LS.base, BASE);
+    if (same(content(PLAN), content(BASE.plan))) {
+      PLAN.updatedAt = stamp; storePlan();
+      PENDING = PENDING.filter((p) => p.t !== 'plan');
+    } else if (PENDING.some((p) => p.t === 'plan')) { PLAN.updatedAt = nextStamp(PLAN.updatedAt, stamp); storePlan(); }
+  }
+  FAILED = FAILED.filter((f) => !(f.op && f.op.t === 'plan'));
+  save(LS.pending, PENDING); save(LS.failed, FAILED);
+  return true;
+}
+
+function quarantine(op, e) {
+  FAILED.push({ op, status: e.status, why: String(e.message || ''), at: new Date().toISOString() });
+  if (FAILED.length > 200) FAILED.splice(0, FAILED.length - 200);
+  save(LS.failed, FAILED);
+}
+
+async function syncRound() {
+  let planRows, logRows, sesRows;
+  try {
+    // rows first, plan second: a row already gone always has its tombstone by then
+    [logRows, sesRows] = await Promise.all([sb('logs?select=*'), sb('sessions?select=*')]);
+    planRows = await sb('plan?id=eq.1&select=data,updated_at');
+  } catch (e) { READ_FAILED = true; throw e; }
+  READ_FAILED = false; LAST_READ = Date.now();
+  const row = (planRows && planRows[0]) || null;
+  reconcile(row, logRows, sesRows);
+  const shared = new Set(Object.keys((row && row.data && row.data.deleted) || {}));
+  const sent = Object.keys(DELETED);
+  try {
+    if (!(await writePlan(row))) return false;
+    sent.forEach((id) => shared.add(id));
+  } catch (e) {
+    if (!isPermanent(e)) throw e;
+    // refused for good: keep the edit queued, say so, and don't block the lifts behind it
+    if (!FAILED.some((f) => f.op && f.op.t === 'plan')) quarantine({ t: 'plan' }, e);
+    sent.forEach((id) => shared.add(id));
+  }
+  for (const op of PENDING.filter((p) => p.t !== 'plan')) {
+    reloadRows();
+    const key = opKey(op);
+    if (!PENDING.some((p) => opKey(p) === key)) continue;
+    if (isDel(op) && !shared.has(op.id)) continue; // tombstone goes up first, next round
+    try {
+      await pushOp(op);
+      reloadRows();
+    } catch (e) {
+      if (!isPermanent(e)) throw e; // transient (offline, 5xx) — keep the queue, retry later
+      reloadRows(); quarantine(op, e);
+    }
+    PENDING = PENDING.filter((p) => opKey(p) !== key);
+    save(LS.pending, PENDING);
+  }
+  reloadRows();
+  const planStuck = FAILED.some((f) => f.op && f.op.t === 'plan');
+  return !PENDING.some((p) => p.t !== 'plan' || !planStuck);
+}
+
+async function runSync() {
+  try {
+    for (let i = 0; i < 4; i++) if (await syncRound()) break;
+    if (!PENDING.length && !FAILED.length) save(LS.synced, new Date().toISOString());
+    return true;
   } catch {
-    /* transient — the queue is intact and will be retried */
-  } finally { flushing = false; setSync(syncState()); }
+    return false; /* transient — the queue is intact and will be retried */
+  }
+}
+
+function sync() {
+  if (LOCKED || !DEVICE_KEY || !navigator.onLine) { setSync(syncState()); return Promise.resolve(); }
+  if (running) { again = true; return running; }
+  setSync('pending');
+  running = (async () => {
+    const before = snapshot();
+    let ok;
+    do { again = false; ok = await withLock(runSync); } while (again && ok);
+    running = null;
+    setSync(syncState());
+    if (snapshot() !== before) refreshView();
+  })().catch(() => { running = null; });
+  return running;
+}
+const flush = () => sync();
+const snapshot = () => canon([content(PLAN), LOGS.map((l) => l.id).sort(), SESSIONS.map((s) => s.id).sort()]);
+// redraw with what just arrived, but never under her fingers
+function refreshView() {
+  if (LOCKED) return;
+  const typing = Array.from(document.querySelectorAll('#app input')).some((i) => i === document.activeElement || i.value !== i.defaultValue);
+  if (typing || document.querySelector('.quicklog[style*="flex"]')) { updateSyncBar(); return; }
+  render();
 }
 
 /* Re-queue everything the cloud once rejected and try the whole lot again.
    Used by the "Back up now" button — after a server-side fix (like weight becoming
    nullable) the previously-doomed rows go straight through. */
+function requeueFailed() {
+  reloadRows();
+  FAILED.forEach((f) => { if (f && f.op && !PENDING.some((p) => opKey(p) === opKey(f.op))) PENDING.push(f.op); });
+  FAILED = []; save(LS.pending, PENDING); save(LS.failed, FAILED);
+}
 async function retrySync() {
-  if (FAILED.length) {
-    FAILED.forEach((f) => { if (f && f.op) PENDING.push(f.op); });
-    FAILED = []; save(LS.failed, FAILED); save(LS.pending, PENDING);
-  }
+  requeueFailed();
   toast('Backing up…');
-  await pull();
-  await flush();
+  await sync();
   render();
   toast(syncState() === 'ok' ? 'All backed up ✓' : 'Still trying — your data is safe on this phone 💗');
-}
-
-let PULL_OK = false, REMOTE_PLAN_SEEN = false;
-async function pull() {
-  try {
-    const [planRows, logRows, sesRows] = await Promise.all([
-      sb('plan?id=eq.1&select=data,updated_at'),
-      sb('logs?select=*'),
-      sb('sessions?select=*'),
-    ]);
-    if (planRows && planRows.length) REMOTE_PLAN_SEEN = true;
-    // plan: newest wins (unless a local change is still queued)
-    const planQueued = PENDING.some((p) => p.t === 'plan');
-    if (planRows && planRows.length && !planQueued) {
-      const remote = planRows[0];
-      if (!PLAN || (remote.updated_at || '') > (PLAN.updatedAt || '')) { PLAN = remote.data; save(LS.plan, PLAN); }
-    }
-    // logs/sessions: cloud is authoritative; keep local items ONLY if still pending
-    // (unsynced adds) so a delete on one device propagates here instead of resurrecting.
-    const delIds = new Set(PENDING.filter((p) => p.t === 'dellog' || p.t === 'delsession').map((p) => p.id));
-    const pendingAddIds = new Set(PENDING.filter((p) => p.t === 'log' || p.t === 'session').map((p) => p.row.id));
-    const merge = (local, remote, kind) => {
-      const rows = remote || [];
-      // SAFETY: an empty cloud table against a phone full of history is never
-      // "she deleted everything" — it's a rotated key, a wiped table, or a
-      // restored project. Keep the phone's copy (it's the real record) and push
-      // it back up, rather than deleting her training history to match.
-      if (!rows.length && local.length) {
-        const keep = local.filter((r) => !delIds.has(r.id));
-        keep.forEach((r) => { if (!pendingAddIds.has(r.id)) PENDING.push({ t: kind, row: r }); });
-        save(LS.pending, PENDING);
-        return keep;
-      }
-      const map = new Map();
-      rows.forEach((r) => map.set(r.id, r));
-      local.forEach((r) => { if (!map.has(r.id) && pendingAddIds.has(r.id)) map.set(r.id, r); });
-      return [...map.values()].filter((r) => !delIds.has(r.id));
-    };
-    LOGS = merge(LOGS, logRows, 'log');
-    SESSIONS = merge(SESSIONS, sesRows, 'session');
-    persistAll();
-    if (!PENDING.length && !FAILED.length) save(LS.synced, new Date().toISOString());
-    PULL_OK = true;
-    setSync(syncState());
-  } catch {
-    setSync(navigator.onLine ? 'pending' : 'offline');
-  }
 }
 
 function setSync(state) {
@@ -445,6 +682,7 @@ function syncWarning() {
   if (!navigator.onLine && PENDING.length) return `📴 Offline — ${PENDING.length} change${PENDING.length === 1 ? '' : 's'} saved on this phone, they'll back up automatically.`;
   if (PENDING.length && stale !== null && stale >= 2) return `⚠️ Not backed up for ${stale} days. ${PENDING.length} change${PENDING.length === 1 ? '' : 's'} waiting.`;
   if (PENDING.length && stale === null && LOGS.length) return '⚠️ Never backed up to the cloud yet.';
+  if (READ_FAILED && navigator.onLine) return "⚠️ Couldn't check the cloud just now, so this phone may be showing old weights.";
   return '';
 }
 function updateSyncBar() {
@@ -712,6 +950,7 @@ function quickCardio(exId) {
   render();
 }
 function finishSession() {
+  ACTIVE = load(LS.active, null); // another tab may have finished it already
   if (!ACTIVE) { location.hash = ''; return; }
   const d = getDay(ACTIVE.dayId);
   const row = addSession(ACTIVE.dayId, ACTIVE.done.length);
@@ -942,7 +1181,6 @@ function pickCustom(dayId) {
 /* ── device-key lock: shown until this device has a key the database accepts ── */
 const KEY_LEN = 12;
 let LOCKED = !DEVICE_KEY;
-let FRESH_DEVICE = false; // set at boot when this phone had no plan yet (default seeded)
 let pinEntry = '', pinErr = '', pinBusy = false;
 function renderLock() {
   const dots = Array.from({ length: KEY_LEN }, (_, i) => `<span class="pin-dot${i < pinEntry.length ? ' filled' : ''}"></span>`).join('');
@@ -979,21 +1217,10 @@ async function pinPress(k) {
       DEVICE_KEY = key; LOCKED = false;
       try { localStorage.setItem(DK_LS, key); } catch {}
       render();
-      // Fresh phone: whatever plan is queued is the seeded default (migratePlan may
-      // have queued it). Drop it so pull() can load her real plan instead of the
-      // default overwriting it — same guard as boot.
-      // migratePlan's savePlan() also stamped the default "now", which would beat the
-      // real cloud plan in pull()'s newest-wins — so put it back to EPOCH as well.
       // Rows an older app version had rejected (before it had the key) go back in the queue.
-      if (FAILED.length) { FAILED.forEach((f) => { if (f && f.op) PENDING.push(f.op); }); FAILED = []; save(LS.failed, FAILED); save(LS.pending, PENDING); }
-      if (FRESH_DEVICE) {
-        PENDING = PENDING.filter((p) => p.t !== 'plan'); save(LS.pending, PENDING);
-        PLAN.updatedAt = EPOCH; save(LS.plan, PLAN);
-      }
-      await pull();
-      if (FRESH_DEVICE && PULL_OK && !REMOTE_PLAN_SEEN) savePlan();
-      FRESH_DEVICE = false;
-      render(); flush();
+      requeueFailed();
+      await sync();
+      render();
       return;
     }
     if (!pinErr) pinErr = "That key didn't work — try again";
@@ -1007,11 +1234,11 @@ function viewEdit(dayId) {
   const d = getDay(dayId); if (!d) { location.hash = ''; return ''; }
   const rows = d.exercises.map((e, i) => `
     <div class="edit-ex-row">
-      <input class="edit-ex-name" value="${esc(e.name)}" onchange="renameEx('${d.id}',${i},this.value)" aria-label="Exercise name">
-      <button class="mini-btn kind${isCardioEx(e) ? ' on' : ''}" onclick="toggleKind('${d.id}',${i})" title="${isCardioEx(e) ? 'Cardio (time + steps)' : 'Weights'} — tap to switch">${isCardioEx(e) ? '🏃‍♀️' : '🏋️'}</button>
-      <button class="mini-btn" onclick="moveEx('${d.id}',${i},-1)" ${i === 0 ? 'disabled' : ''}>↑</button>
-      <button class="mini-btn" onclick="moveEx('${d.id}',${i},1)" ${i === d.exercises.length - 1 ? 'disabled' : ''}>↓</button>
-      <button class="mini-btn danger" onclick="removeEx('${d.id}',${i})">✕</button>
+      <input class="edit-ex-name" value="${esc(e.name)}" onchange="renameEx('${d.id}','${esc(e.id)}',this.value)" aria-label="Exercise name">
+      <button class="mini-btn kind${isCardioEx(e) ? ' on' : ''}" onclick="toggleKind('${d.id}','${esc(e.id)}')" title="${isCardioEx(e) ? 'Cardio (time + steps)' : 'Weights'} — tap to switch">${isCardioEx(e) ? '🏃‍♀️' : '🏋️'}</button>
+      <button class="mini-btn" onclick="moveEx('${d.id}','${esc(e.id)}',-1)" ${i === 0 ? 'disabled' : ''}>↑</button>
+      <button class="mini-btn" onclick="moveEx('${d.id}','${esc(e.id)}',1)" ${i === d.exercises.length - 1 ? 'disabled' : ''}>↓</button>
+      <button class="mini-btn danger" onclick="removeEx('${d.id}','${esc(e.id)}')">✕</button>
     </div>`).join('');
   const emojiRow = DAY_EMOJIS.map((em) => `<button class="emoji-pick${em === d.emoji ? ' on' : ''}" onclick="setDayEmoji('${d.id}','${em}')" aria-label="Emoji ${em}">${em}</button>`).join('');
   const all = allTemplates();
@@ -1053,18 +1280,19 @@ function setDayEmoji(dayId, em) {
   const d = getDay(dayId); if (!d) return;
   d.emoji = em; savePlan(); render();
 }
-function toggleKind(dayId, i) {
-  const d = getDay(dayId); if (!d || !d.exercises[i]) return;
-  const e = d.exercises[i];
+function toggleKind(dayId, exId) {
+  const e = getEx(dayId, exId); if (!e) return;
   if (isCardioEx(e)) delete e.kind; else e.kind = 'cardio';
   savePlan(); toast(isCardioEx(e) ? '🏃‍♀️ Cardio — logs time + steps' : '🏋️ Weights'); render();
 }
 function editMeta(dayId) {
   const d = getDay(dayId); if (!d) return;
-  const focus = $('#ef-focus').value.trim();
+  const typed = (id) => { const el = $(id); return el.value === el.defaultValue ? '' : el.value.trim(); };
+  const focus = typed('#ef-focus');
   if (focus) d.focus = focus;
-  d.minMin = Math.max(0, parseInt($('#ef-min').value, 10) || d.minMin);
-  d.maxMin = Math.max(d.minMin, parseInt($('#ef-max').value, 10) || d.maxMin);
+  d.minMin = Math.max(0, parseInt(typed('#ef-min'), 10) || d.minMin);
+  d.maxMin = Math.max(d.minMin, parseInt(typed('#ef-max'), 10) || d.maxMin);
+  ['#ef-focus', '#ef-min', '#ef-max'].forEach((id) => { $(id).defaultValue = $(id).value; });
   savePlan(); toast('Saved ✓');
 }
 function addEx(dayId) {
@@ -1074,21 +1302,21 @@ function addEx(dayId) {
   savePlan(); render();
   const again = $('#ef-new'); if (again) again.focus();
 }
-function renameEx(dayId, i, val) {
-  const d = getDay(dayId); if (!d || !d.exercises[i]) return;
+function renameEx(dayId, exId, val) {
+  const e = getEx(dayId, exId); if (!e) return;
   const name = (val || '').trim();
   if (!name) { render(); return; } // empty -> revert to previous
-  d.exercises[i].name = name; // keep the id so logged history stays linked
+  e.name = name; // keep the id so logged history stays linked
   savePlan(); toast('Saved ✓');
 }
-function removeEx(dayId, i) {
-  const d = getDay(dayId);
+function removeEx(dayId, exId) {
+  const d = getDay(dayId); const i = d ? d.exercises.findIndex((e) => e.id === exId) : -1; if (i < 0) return;
   if (!confirm(`Remove "${d.exercises[i].name}" from ${d.label}? (its logged history stays saved)`)) return;
   d.exercises.splice(i, 1); savePlan(); render();
 }
-function moveEx(dayId, i, dir) {
-  const d = getDay(dayId); const j = i + dir;
-  if (j < 0 || j >= d.exercises.length) return;
+function moveEx(dayId, exId, dir) {
+  const d = getDay(dayId); const i = d ? d.exercises.findIndex((e) => e.id === exId) : -1; const j = i + dir;
+  if (i < 0 || j < 0 || j >= d.exercises.length) return;
   [d.exercises[i], d.exercises[j]] = [d.exercises[j], d.exercises[i]];
   savePlan(); render();
 }
@@ -1115,6 +1343,7 @@ function viewSettings() {
   const line = st === 'ok' ? 'All backed up ✓'
     : st === 'error' ? `${FAILED.length} ${FAILED.length === 1 ? 'entry' : 'entries'} the cloud refused — everything is still safe on this phone`
     : st === 'offline' ? 'Offline — saved on this phone, will back up later'
+    : READ_FAILED && !PENDING.length ? "Couldn't check the cloud just now, so this may be out of date"
     : `${PENDING.length} change${PENDING.length === 1 ? '' : 's'} waiting to back up`;
   const warn = syncWarning();
   return `${backRow('Settings', '', '#')}
@@ -1133,7 +1362,7 @@ function viewSettings() {
 function exportData() {
   // Everything, including anything still queued or rejected — a backup that
   // quietly skips the un-synced rows is exactly the backup you don't want.
-  const payload = { app: 'nats-lifts', exportedAt: new Date().toISOString(), plan: PLAN, logs: LOGS, sessions: SESSIONS, pending: PENDING, failed: FAILED };
+  const payload = { app: 'nats-lifts', exportedAt: new Date().toISOString(), plan: PLAN, logs: LOGS, sessions: SESSIONS, pending: PENDING, failed: FAILED, deleted: DELETED, planConflicts: load(LS.conflicts, []) };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1170,40 +1399,43 @@ function render() {
 /* expose handlers used in inline HTML */
 Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, quickCardio, finishSession, fullLog, fullCardio, delLog, editMeta, addEx, renameEx, removeEx, moveEx, toggleKind, setDayEmoji, exportData, retrySync, bump, applyTemplate, saveAsTemplate, delTemplate, restoreStarters, pickToggle, pickCustom, pinPress, undoWorkout });
 
-/* ── plan migration (idempotent; runs on load and after each pull) ── */
-function migratePlan() {
-  if (!PLAN || !PLAN.days) return;
-  let ch = false;
+/* ── plan migration (idempotent; runs on every plan read, from the phone or the cloud) ── */
+function migratePlan(plan) {
+  if (!plan || !plan.days) return plan;
   // 1) split the old combined "Saturday / Sunday" day into two real days
-  const w = PLAN.days.find((d) => d.id === 'wknd');
+  const w = plan.days.find((d) => d.id === 'wknd');
   if (w) {
     w.id = 'sat'; w.label = 'Saturday'; w.short = 'Sat';
     if (w.focus === 'Your Pick' && !w.exercises.length) w.emoji = '✨';
-    if (!PLAN.days.some((d) => d.id === 'sun')) {
-      PLAN.days.push({ id: 'sun', label: 'Sunday', short: 'Sun', emoji: '🌿', focus: 'Rest / Your Pick',
+    if (!plan.days.some((d) => d.id === 'sun')) {
+      plan.days.push({ id: 'sun', label: 'Sunday', short: 'Sun', emoji: '🌿', focus: 'Rest / Your Pick',
         minMin: 45, maxMin: 90, note: 'Rest day, or a bonus session — your call 💗', exercises: [] });
     }
-    ch = true;
   }
   // 2) tag known cardio moves so they get the time+steps logger
-  PLAN.days.forEach((d) => (d.exercises || []).forEach((e) => {
-    if (e.kind === undefined && looksCardio(e.name)) { e.kind = 'cardio'; ch = true; }
+  plan.days.forEach((d) => (d.exercises || []).forEach((e) => {
+    if (e.kind === undefined && looksCardio(e.name)) e.kind = 'cardio';
   }));
   // 3) seed the starter templates into her editable list exactly once (then she owns them)
-  if (!PLAN.templatesSeeded) {
-    PLAN.templates = PLAN.templates || [];
-    const have = new Set(PLAN.templates.map((t) => t.name.toLowerCase()));
-    TEMPLATES.forEach((t) => { if (!have.has(t.name.toLowerCase())) PLAN.templates.push(seedTemplate(t)); });
-    PLAN.templatesSeeded = true; ch = true;
+  if (!plan.templatesSeeded) {
+    plan.templates = plan.templates || [];
+    const have = new Set(plan.templates.map((t) => t.name.toLowerCase()));
+    TEMPLATES.forEach((t) => { if (!have.has(t.name.toLowerCase())) plan.templates.push(seedTemplate(t)); });
+    plan.templatesSeeded = true;
   }
-  if (ch) savePlan();
+  return plan;
 }
 
 /* ── boot ── */
 (async function boot() {
-  // Fresh device: seed the default but DON'T queue a push and DON'T stamp it "now" —
-  // pull() must be free to replace it with the real cloud plan (else we'd clobber it).
-  if (!PLAN) { PLAN = defaultPlan(); FRESH_DEVICE = true; save(LS.plan, PLAN); }
+  // Fresh device: the starter plan is stamped EPOCH and not queued, so the first
+  // read replaces it. That survives a restart, even while still locked.
+  if (!PLAN) PLAN = defaultPlan();
+  PLAN = migratePlan(PLAN);
+  // the older app copies the whole cloud row, extras and all
+  if (PLAN.deleted) { bury(PLAN.deleted); delete PLAN.deleted; save(LS.deleted, DELETED); }
+  delete PLAN.writes;
+  storePlan();
   // resume an unfinished workout if one was left open
   if (ACTIVE && !location.hash.startsWith('#session/')) {
     if (Date.now() - ACTIVE.startedAt < 6 * 3600e3) location.hash = `#session/${ACTIVE.dayId}`;
@@ -1211,16 +1443,23 @@ function migratePlan() {
   }
   render();
   window.addEventListener('hashchange', render);
-  window.addEventListener('online', () => { setSync('pending'); flush(); });
+  window.addEventListener('online', () => sync());
   window.addEventListener('offline', () => setSync('offline'));
-  await pull();
-  migratePlan();
-  // Only seed the cloud if we actually reached it AND it had no plan (never when merely offline).
-  if (FRESH_DEVICE && PULL_OK && !REMOTE_PLAN_SEEN) { FRESH_DEVICE = false; savePlan(); }
-  render();
-  flush();
-  // Keep trying in the background. Before this, a failed flush only got another
-  // chance on her next tap — an app left open with a full queue never retried.
-  setInterval(() => { if (navigator.onLine && PENDING.length) flush(); }, 60e3);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
+  // another tab changed something
+  window.addEventListener('storage', (e) => {
+    if (e.key && !e.key.startsWith('nl_')) return;
+    const before = snapshot();
+    reloadRows(); reloadPlan(); ACTIVE = load(LS.active, null);
+    if (!ACTIVE && location.hash.startsWith('#session/')) location.hash = '';
+    updateSyncBar();
+    if (snapshot() !== before) refreshView();
+  });
+  // Keep trying in the background: anything waiting or unread retries each minute,
+  // and an app left open re-reads every five.
+  setInterval(() => {
+    if (document.visibilityState !== 'hidden' && (PENDING.length || READ_FAILED || Date.now() - LAST_READ > 5 * 60e3)) sync();
+  }, 60e3);
+  await sync();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 })();

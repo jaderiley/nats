@@ -1,0 +1,411 @@
+/* Lifts sync, replayed on fake phones and tabs against a fake server.
+   Run: node tests/lifts-sync.test.js  (SEEDS=500 for more random runs) */
+'use strict';
+const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
+const { execSync } = require('child_process');
+
+const root = path.join(__dirname, '..');
+const NEW = fs.readFileSync(process.env.APP || path.join(root, 'lifts', 'app.js'), 'utf8'); // APP=<old app.js> shows the cases failing
+// the version on her phone before this change, to build real old storage
+const OLD = execSync('git show 82f2e39:lifts/app.js', { cwd: root, maxBuffer: 1e7 }).toString();
+const j = (v) => JSON.parse(JSON.stringify(v));
+
+function server() {
+  const s = { plan: null, logs: new Map(), sessions: new Map(), hook: null, writes: [] };
+  const pg = (iso) => new Date(iso).toISOString().replace('Z', '+00:00');
+  // jsonb does not keep key order
+  const jsonb = (v) => (Array.isArray(v) ? v.map(jsonb) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().reverse().map((k) => [k, jsonb(v[k])])) : v);
+  s.handle = (method, url, headers, body) => {
+    const u = new URL(url), table = u.pathname.split('/').pop(), prefer = headers.Prefer || '';
+    if (table === 'nats_ok') return [200, true];
+    const id = (u.searchParams.get('id') || '').replace('eq.', '');
+    if (method !== 'GET') s.writes.push(`${method} ${table}`);
+    if (table === 'plan') {
+      if (method === 'GET') return [200, s.plan ? [j(s.plan)] : []];
+      if (method === 'PATCH') {
+        const want = (u.searchParams.get('updated_at') || '').replace('eq.', '');
+        if (!s.plan || Date.parse(want) !== Date.parse(s.plan.updated_at)) return [200, []];
+        s.plan = { data: jsonb(body.data), updated_at: pg(body.updated_at) };
+        return [200, [j(s.plan)]];
+      }
+      if (s.plan && prefer.includes('ignore-duplicates')) return [201, []];
+      s.plan = { data: jsonb(body[0].data), updated_at: pg(body[0].updated_at) };
+      return [201, [j(s.plan)]];
+    }
+    if (method === 'GET') return [200, j([...s[table].values()])];
+    if (method === 'DELETE') { s[table].delete(id); return [204, null]; }
+    body.forEach((r) => s[table].set(r.id, j(r)));
+    return [201, null];
+  };
+  return s;
+}
+
+function phone(srv, name, opts = {}) {
+  const store = new Map(Object.entries(opts.key === false ? {} : { nats_device_key: '123456789012' }));
+  const d = { name, srv, store, tabs: [], online: true, lock: Promise.resolve() };
+  d.open = (code = NEW) => {
+    const listeners = {}, timers = [];
+    const el = () => ({ value: '', defaultValue: '', style: {}, hidden: false, textContent: '', innerHTML: '', className: '', focus() {}, getContext: () => ({}) });
+    const tab = { listeners, timers, dead: false, el: {} };
+    const emit = (type, e) => (listeners[type] || []).forEach((f) => f(e));
+    const ctx = {
+      console, URL, AbortController, setTimeout: (f, ms) => { const t = setTimeout(f, ms); t.unref(); return t; }, clearTimeout,
+      setInterval: (f) => { timers.push(f); return timers.length; },
+      crypto: require('crypto').webcrypto, encodeURIComponent,
+      navigator: {
+        get onLine() { return d.online; },
+        locks: { request: (_n, f) => { const run = d.lock.then(() => (tab.dead ? null : f())); d.lock = run.catch(() => {}); return run; } },
+      },
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { if (tab.dead) return; store.set(k, String(v)); d.tabs.filter((t) => t !== tab && !t.dead).forEach((t) => t.pendingEvents.push(k)); },
+        removeItem: (k) => { if (tab.dead) return; store.delete(k); },
+      },
+      location: { hash: '', origin: 'http://x' },
+      document: { querySelector: (q) => (tab.el[q] ||= el()), querySelectorAll: () => [], getElementById: (q) => (tab.el['#' + q] ||= el()), addEventListener: (t, f) => (listeners[t] ||= []).push(f), visibilityState: 'visible', activeElement: null },
+      addEventListener: (t, f) => (listeners[t] ||= []).push(f),
+      confirm: () => true, prompt: () => 'T', scrollTo() {},
+      fetch: async (url, o = {}) => {
+        const method = o.method || 'GET';
+        const fail = () => { throw new TypeError('network'); };
+        await null;
+        if (!d.online || tab.dead) fail();
+        const h = srv.hook && srv.hook({ phone: name, method, url }) || {};
+        if (h.before) await h.before;
+        if (!d.online || tab.dead) fail();
+        if (h.status) return { ok: false, status: h.status, text: async () => 'no' };
+        const [status, out] = srv.handle(method, url, o.headers || {}, o.body ? JSON.parse(o.body) : null);
+        const text = out === null ? '' : JSON.stringify(out); // as the server saw it now
+        if (h.after) await h.after;
+        if (h.lose) fail(); // the server did it, the reply never arrived
+        return { ok: true, status, text: async () => text, json: async () => JSON.parse(text) };
+      },
+    };
+    ctx.window = ctx;
+    vm.createContext(ctx);
+    tab.pendingEvents = [];
+    tab.run = (src) => vm.runInContext(src, ctx);
+    tab.deliver = () => { const ks = tab.pendingEvents.splice(0); if (!tab.dead) ks.forEach((key) => emit('storage', { key })); };
+    tab.emit = emit;
+    d.tabs.push(tab);
+    tab.run(code);
+    return tab;
+  };
+  d.offline = () => { d.online = false; d.tabs.forEach((t) => !t.dead && t.emit('offline')); };
+  d.reconnect = () => { d.online = true; d.tabs.forEach((t) => !t.dead && t.emit('online')); };
+  d.close = () => { d.tabs.forEach((t) => (t.dead = true)); d.tabs = []; d.lock = Promise.resolve(); };
+  return d;
+}
+const settle = async (n = 30) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+
+// helpers that do what a tap does
+const addEx = (t, day, name) => t.run(`(() => { const d = getDay('${day}'); d.exercises.push(mkEx(d, ${JSON.stringify(name)})); savePlan(); })()`);
+const rmEx = (t, day, id) => t.run(`removeEx('${day}', '${id}')`);
+const names = (t, day) => j(t.run(`getDay('${day}').exercises.map(e => e.name)`));
+const serverNames = (srv, day) => srv.plan.data.days.find((x) => x.id === day).exercises.map((e) => e.name);
+const ids = (t, what) => j(t.run(`${what}.map(r => r.id)`)).sort();
+const finish = (t, day) => t.run(`addSession('${day}', 1).id`);
+const log = (t, w) => { t.run(`addLog('leg-press', ${w}, null, todayISO())`); return t.run('LOGS[LOGS.length-1].id'); };
+const conflicts = (d) => JSON.parse(d.store.get('nl_conflicts') || '[]');
+
+/* two phones that already share a plan and history */
+async function pair(code = NEW) {
+  const srv = server();
+  const A = phone(srv, 'A'), B = phone(srv, 'B');
+  const a = A.open(code); await settle();
+  addEx(a, 'sat', 'Seed move'); await settle();
+  const b = B.open(code); await settle();
+  return { srv, A, B, a, b };
+}
+
+const cases = {};
+for (const way of ['reconnect', 'restart', 'backup']) {
+  cases[`1 stale plan, different days (${way})`] = async () => {
+    const { srv, A, a, b } = await pair();
+    A.offline(); addEx(a, 'mon', 'Monday move'); await settle();
+    addEx(b, 'tue', 'Tuesday move'); await settle();
+    let t = a;
+    if (way === 'restart') { A.close(); A.online = true; t = A.open(); }
+    else if (way === 'backup') { A.online = true; t.run('retrySync()'); }
+    else A.reconnect();
+    await settle();
+    for (const where of [serverNames(srv, 'mon'), names(t, 'mon')]) assert(where.includes('Monday move'), 'Monday kept');
+    for (const where of [serverNames(srv, 'tue'), names(t, 'tue')]) assert(where.includes('Tuesday move'), 'Tuesday kept');
+  };
+}
+cases['1 stale plan, same day, both kept and a true clash is saved'] = async () => {
+  const { srv, A, a, b } = await pair();
+  A.offline(); addEx(a, 'mon', 'From A'); a.run(`getDay('mon').focus = 'A focus'; savePlan()`); await settle(); await new Promise((r) => setTimeout(r, 5));
+  addEx(b, 'mon', 'From B'); b.run(`getDay('mon').focus = 'B focus'; savePlan()`); rmEx(b, 'mon', 'leg-press'); await settle();
+  A.reconnect(); await settle();
+  const got = serverNames(srv, 'mon');
+  assert(got.includes('From A') && got.includes('From B'), 'both additions');
+  assert(!got.includes('Leg Press'), 'removal stays removed');
+  assert.strictEqual(srv.plan.data.days[0].focus, 'B focus', 'newer of a real clash');
+  assert(conflicts(A).length, 'the other version is kept');
+};
+cases['1 queue made by the old app is merged after the update'] = async () => {
+  const { srv, A, a, b } = await pair(OLD);
+  A.offline(); addEx(a, 'mon', 'Old offline move'); await settle(); await new Promise((r) => setTimeout(r, 5));
+  addEx(b, 'tue', 'Tuesday move'); await settle();
+  const id = finish(a, 'mon'); const lid = log(a, 40);
+  A.close(); A.online = true; const t = A.open(); await settle();
+  assert(srv.sessions.has(id) && srv.logs.has(lid), 'waiting rows went up');
+  assert(ids(t, 'SESSIONS').includes(id) && ids(t, 'LOGS').includes(lid));
+  assert(serverNames(srv, 'tue').includes('Tuesday move'), 'newer plan not overwritten');
+  const kept = JSON.stringify(conflicts(A));
+  assert(serverNames(srv, 'mon').includes('Old offline move') || kept.includes('Old offline move'), 'older edit still on the phone');
+};
+cases['1 a phone still on the old app overwrites; the next new phone puts it back'] = async () => {
+  const srv = server();
+  const A = phone(srv, 'A'), B = phone(srv, 'B');
+  const b0 = B.open(OLD); await settle(); addEx(b0, 'sat', 'Seed'); await settle();
+  const a = A.open(); await settle();
+  B.offline(); addEx(b0, 'mon', 'Stale edit'); await new Promise((r) => setTimeout(r, 5));
+  addEx(a, 'tue', 'Newer move'); await settle();
+  B.reconnect(); await settle();
+  assert(!serverNames(srv, 'tue').includes('Newer move'), 'the old app does overwrite');
+  a.timers.forEach((f) => f()); a.run('sync()'); await settle();
+  assert(serverNames(srv, 'tue').includes('Newer move'), 'put back');
+};
+
+cases['2 locked first start, reload, unlock: the real routine is not replaced'] = async () => {
+  const { srv } = await pair();
+  const before = JSON.stringify(srv.plan); srv.writes.length = 0;
+  const C = phone(srv, 'C', { key: false });
+  C.open(); await settle(); C.close();
+  const c = C.open(); await settle();
+  c.run(`(async () => { for (const k of '123456789012') await pinPress(k); })()`); await settle();
+  assert.strictEqual(JSON.stringify(srv.plan), before);
+  assert.deepStrictEqual(srv.writes, []);
+  assert(names(c, 'sat').includes('Seed move'));
+};
+cases['2 first read fails on a new phone, it restarts: nothing replaced'] = async () => {
+  const { srv } = await pair();
+  const before = JSON.stringify(srv.plan); srv.writes.length = 0;
+  const C = phone(srv, 'C'); C.offline(); C.open(); await settle(); C.close();
+  C.online = true; const c = C.open(); await settle();
+  assert.strictEqual(JSON.stringify(srv.plan), before);
+  assert(names(c, 'sat').includes('Seed move'));
+};
+cases['2 starter plan already stuck in an old queue is dropped'] = async () => {
+  const { srv } = await pair();
+  const C = phone(srv, 'C', { key: false });
+  C.open(OLD); await settle(); C.close();
+  assert(C.store.get('nl_pending').includes('plan'), 'old app queued the starter');
+  C.store.set('nats_device_key', '123456789012');
+  const c = C.open(); await settle();
+  assert(serverNames(srv, 'sat').includes('Seed move'));
+  assert(names(c, 'sat').includes('Seed move'));
+};
+cases['2 editing the starter before the first read keeps the real routine and the edit'] = async () => {
+  const { srv } = await pair();
+  const C = phone(srv, 'C'); C.offline(); const c = C.open(); await settle();
+  addEx(c, 'tue', 'Early edit'); await settle(); C.reconnect(); await settle();
+  assert(serverNames(srv, 'sat').includes('Seed move') && serverNames(srv, 'tue').includes('Early edit'));
+};
+
+for (const way of ['reconnect', 'restart', 'backup']) {
+  cases[`3 lost reply, undone elsewhere, retried (${way})`] = async () => {
+    const { srv, A, a, b } = await pair();
+    srv.hook = (r) => (r.phone === 'A' && r.method === 'POST' && r.url.includes('/sessions') ? { lose: true } : null);
+    const id = finish(a, 'mon'); await settle();
+    assert(srv.sessions.has(id));
+    A.offline(); srv.hook = null;
+    b.run('sync()'); await settle(); b.run(`undoWorkout('${id}')`); await settle();
+    let t = a;
+    for (let i = 0; i < 2; i++) {
+      if (way === 'restart') { A.close(); A.online = true; t = A.open(); }
+      else if (way === 'backup') { A.online = true; t.run('retrySync()'); }
+      else A.reconnect();
+      await settle();
+    }
+    assert(!srv.sessions.has(id), 'stays off the server');
+    assert(!ids(t, 'SESSIONS').includes(id), 'stays off the phone');
+    assert.strictEqual(t.run('sessionsThisWeek().length'), 0);
+  };
+}
+cases['3 rejected add then Undo stays gone after Back up'] = async () => {
+  const { srv, a } = await pair();
+  srv.hook = (r) => (r.method === 'POST' && r.url.includes('/sessions') ? { status: 400 } : null);
+  const id = finish(a, 'mon'); await settle();
+  assert.strictEqual(a.run('FAILED.length'), 1);
+  a.run('sync()'); await settle();
+  assert(ids(a, 'SESSIONS').includes(id), 'a refused row stays on the phone');
+  a.run(`undoWorkout('${id}')`); await settle(); srv.hook = null;
+  a.run('retrySync()'); await settle();
+  assert(!srv.sessions.has(id) && !ids(a, 'SESSIONS').includes(id));
+};
+cases['3 undoing the only session: a stale phone does not upload it again'] = async () => {
+  const { srv, A, a, b } = await pair();
+  const id = finish(a, 'mon'); await settle(); b.run('sync()'); await settle();
+  A.offline(); b.run(`undoWorkout('${id}')`); await settle();
+  A.reconnect(); await settle();
+  assert.strictEqual(srv.sessions.size, 0); assert.deepStrictEqual(ids(a, 'SESSIONS'), []);
+};
+
+for (const order of ['session first', 'log first']) {
+  cases[`4 two offline tabs, ${order}: both changes arrive once`] = async () => {
+    const { srv, A, a } = await pair();
+    const a2 = A.open(); await settle();
+    A.offline();
+    let sid, lid;
+    // the second tab has not yet heard about the first one's write
+    if (order === 'session first') { sid = finish(a, 'mon'); lid = log(a2, 20); addEx(a, 'mon', 'Tab one'); addEx(a2, 'tue', 'Tab two'); }
+    else { lid = log(a2, 20); sid = finish(a, 'mon'); addEx(a2, 'tue', 'Tab two'); addEx(a, 'mon', 'Tab one'); }
+    await settle(); A.close(); A.online = true; A.open(); await settle();
+    assert.deepStrictEqual([...srv.sessions.keys()], [sid]);
+    assert.deepStrictEqual([...srv.logs.keys()], [lid]);
+    assert(serverNames(srv, 'mon').includes('Tab one') && serverNames(srv, 'tue').includes('Tab two'), 'both plan edits');
+  };
+}
+
+for (const action of ['undo', 'finish', 'both']) {
+  cases[`5 slow start-up read, ${action} meanwhile`] = async () => {
+    const { srv, A, a } = await pair();
+    const old = finish(a, 'mon'), other = finish(a, 'tue'); await settle(); A.close();
+    let release; const gate = new Promise((r) => (release = r));
+    srv.hook = (r) => (r.method === 'GET' && r.url.includes('/plan') ? { after: gate } : null);
+    const t = A.open(); await settle();
+    if (action !== 'finish') t.run(`undoWorkout('${old}')`);
+    if (action !== 'undo') finish(t, 'wed');
+    await settle(); release(); srv.hook = null; await settle(60);
+    assert.deepStrictEqual(ids(t, 'SESSIONS'), [...srv.sessions.keys()].sort());
+    assert.strictEqual(srv.sessions.has(old), action === 'finish');
+    assert(srv.sessions.has(other));
+    assert.strictEqual(srv.sessions.size, action === 'finish' ? 3 : action === 'undo' ? 1 : 2);
+  };
+}
+
+cases['6 reconnect reads; a failed refresh is not shown as backed up'] = async () => {
+  const { srv, A, a, b } = await pair();
+  const mon = finish(a, 'mon'); log(a, 5); await settle(); b.run('sync()'); await settle();
+  A.offline();
+  b.run(`undoWorkout('${mon}')`); finish(b, 'tue'); log(b, 15); await settle();
+  srv.hook = (r) => (r.phone === 'A' ? { status: 503 } : null);
+  A.reconnect(); await settle();
+  assert.strictEqual(a.run('syncState()'), 'pending');
+  assert(/old weights/.test(a.run('syncWarning()')), 'says it may be stale');
+  srv.hook = null; a.timers.forEach((f) => f()); await settle();
+  assert.strictEqual(a.run('syncState()'), 'ok');
+  assert.strictEqual(a.run(`lastLog('leg-press').weight`), 15);
+  assert.strictEqual(a.run('SESSIONS[0].day_id'), 'tue');
+};
+
+cases['7 plan reply lost, then removed again offline: stays removed'] = async () => {
+  const { srv, A, a } = await pair();
+  srv.hook = (r) => (r.phone === 'A' && r.method === 'PATCH' ? { lose: true } : null);
+  addEx(a, 'mon', 'Short lived'); await settle();
+  assert(serverNames(srv, 'mon').includes('Short lived'));
+  A.offline(); srv.hook = null;
+  rmEx(a, 'mon', 'short-lived'); await settle(); A.reconnect(); await settle();
+  assert(!serverNames(srv, 'mon').includes('Short lived'));
+};
+cases['7 plan reply lost, another phone removes it, then this phone comes back'] = async () => {
+  const { srv, A, a, b } = await pair();
+  srv.hook = (r) => (r.phone === 'A' && r.method === 'PATCH' ? { lose: true } : null);
+  addEx(a, 'mon', 'Short lived'); await settle();
+  A.offline(); srv.hook = null; addEx(a, 'tue', 'Still waiting');
+  b.run('sync()'); await settle(); rmEx(b, 'mon', 'short-lived'); await settle();
+  A.close(); A.online = true; A.open(); await settle();
+  assert(!serverNames(srv, 'mon').includes('Short lived'), 'stays removed');
+  assert(serverNames(srv, 'tue').includes('Still waiting'));
+};
+cases['7 two phones writing the plan at the same moment'] = async () => {
+  const { srv, a, b } = await pair();
+  let release; const gate = new Promise((r) => (release = r));
+  srv.hook = (r) => (r.method === 'PATCH' ? { before: gate } : null);
+  addEx(a, 'mon', 'Same time A'); addEx(b, 'mon', 'Same time B'); await settle();
+  release(); srv.hook = null; await settle(80);
+  const got = serverNames(srv, 'mon');
+  assert(got.includes('Same time A') && got.includes('Same time B'));
+};
+cases['7 an edit typed while a write is in the air is not lost'] = async () => {
+  const { srv, a } = await pair();
+  let release; const gate = new Promise((r) => (release = r));
+  srv.hook = (r) => (r.method === 'PATCH' ? { after: gate } : null);
+  addEx(a, 'mon', 'First'); await settle();
+  addEx(a, 'mon', 'Second'); release(); srv.hook = null; await settle(80);
+  assert(serverNames(srv, 'mon').includes('Second') && names(a, 'mon').includes('Second'));
+  assert.strictEqual(a.run('PENDING.length'), 0);
+};
+
+/* ── random interleavings ── */
+async function random(seed) {
+  let x = seed * 2654435761 % 2147483647 || 1;
+  const rnd = (n) => (x = (x * 48271) % 2147483647) % n;
+  const pick = (a) => a[rnd(a.length)];
+  const srv = server();
+  const phones = ['A', 'B', 'C'].map((n) => phone(srv, n));
+  for (const p of phones) { p.open(); await settle(); }
+  phones[0].open(); await settle();
+  const gates = [];
+  srv.hook = (r) => {
+    const k = rnd(20);
+    if (k === 0) return { lose: true };
+    if (k === 1) return { status: 503 };
+    if (k < 6) { let go; const g = new Promise((res) => (go = res)); gates.push(go); return k < 4 ? { before: g } : { after: g }; }
+    return null;
+  };
+  const made = { logs: new Set(), sessions: new Set() }, gone = new Set(), added = new Set(), removed = new Set();
+  const trace = [];
+  for (let step = 0; step < 60; step++) {
+    const p = pick(phones);
+    const t = p.tabs.length ? pick(p.tabs) : p.open();
+    if (rnd(3)) t.deliver();
+    const what = pick(['log', 'session', 'del', 'undo', 'add', 'add', 'rm', 'offline', 'online', 'online', 'restart', 'sync', 'release', 'release', 'release', 'tick']);
+    trace.push(`${p.name}:${what}`);
+    if (what === 'log') made.logs.add(log(t, rnd(100)));
+    else if (what === 'session') made.sessions.add(finish(t, pick(['mon', 'tue', 'wed'])));
+    else if (what === 'del' || what === 'undo') {
+      t.run('reloadRows()');
+      const have = ids(t, what === 'del' ? 'LOGS' : 'SESSIONS');
+      if (have.length) { const id = pick(have); gone.add(id); t.run(`${what === 'del' ? 'deleteLog' : 'deleteSession'}('${id}')`); }
+    } else if (what === 'add') { t.run('reloadPlan()'); const n = `X${seed} ${step}`; addEx(t, pick(['mon', 'tue']), n); added.add(n); }
+    else if (what === 'rm') {
+      t.run('reloadPlan()');
+      const day = pick(['mon', 'tue']);
+      const mine = j(t.run(`getDay('${day}').exercises.filter(e => e.name.startsWith('X'))`));
+      if (mine.length) { const e = pick(mine); removed.add(e.name); rmEx(t, day, e.id); }
+    } else if (what === 'offline') p.offline();
+    else if (what === 'online') p.reconnect();
+    else if (what === 'restart') { p.close(); p.open(); }
+    else if (what === 'sync') t.run('sync()');
+    else if (what === 'tick') t.timers.forEach((f) => f());
+    else if (gates.length) gates.splice(rnd(gates.length), 1)[0]();
+    await settle(rnd(4));
+  }
+  srv.hook = null;
+  for (let i = 0; i < 4; i++) {
+    gates.splice(0).forEach((g) => g());
+    for (const p of phones) { if (!p.tabs.length) p.open(); p.online = true; p.tabs.forEach((t) => t.deliver()); p.tabs[0].run('sync()'); await settle(80); }
+  }
+  const why = `seed ${seed}: ${trace.join(' ')}`;
+  const plan = ['mon', 'tue'].flatMap((d) => serverNames(srv, d));
+  for (const n of added) assert.strictEqual(plan.includes(n), !removed.has(n), `${why}\nexercise ${n}`);
+  for (const [table, set] of Object.entries(made)) {
+    const want = [...set].filter((id) => !gone.has(id)).sort();
+    assert.deepStrictEqual([...srv[table].keys()].sort(), want, `${why}\nserver ${table}`);
+    for (const p of phones) assert.deepStrictEqual(ids(p.tabs[0], table.toUpperCase()), want, `${why}\n${p.name} ${table}`);
+  }
+  for (const p of phones) {
+    for (const d of ['mon', 'tue']) assert.deepStrictEqual(names(p.tabs[0], d).sort(), serverNames(srv, d).sort(), `${why}\n${p.name} ${d}`);
+    assert.strictEqual(p.tabs[0].run('PENDING.length'), 0, `${why}\n${p.name} queue`);
+    p.close();
+  }
+}
+
+(async () => {
+  let bad = 0;
+  for (const [name, fn] of Object.entries(cases)) {
+    try { await fn(); console.log('ok  ', name); } catch (e) { bad++; console.log('FAIL', name, '-', String(e.message).split('\n')[0]); }
+  }
+  const seeds = Number(process.env.SEEDS || 150), from = Number(process.env.FROM || 1);
+  let failed = [];
+  for (let s = from; s < from + seeds; s++) {
+    try { await random(s); } catch (e) { failed.push(s); if (failed.length === 1) console.log(e.message.slice(0, 2500)); }
+  }
+  console.log(`random interleavings: ${seeds - failed.length}/${seeds} ok${failed.length ? ' failed seeds ' + failed.slice(0, 15) : ''}`);
+  console.log(bad || failed.length ? `FAILED (${bad} cases, ${failed.length} seeds)` : `PASS (${Object.keys(cases).length} cases)`);
+  process.exit(bad || failed.length ? 1 : 0);
+})();

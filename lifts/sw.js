@@ -1,12 +1,13 @@
 /* Nats Lifts service worker — offline shell cache.
    Bump VERSION whenever app files change so phones pick up the update. */
-const VERSION = 'v12'; // v12: device key replaces the client-side PIN; the database now checks it
+const VERSION = 'v13'; // v13: sync reads before it writes; edits from two phones or tabs merge, deletes stay deleted
+// prev // v12: device key replaces the client-side PIN; the database now checks it
 // prev // v11: sync can no longer fail silently — failed rows quarantined, plain-language warning, backup export
 const CACHE = `nats-lifts-${VERSION}`;
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
