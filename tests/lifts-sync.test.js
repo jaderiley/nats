@@ -341,6 +341,19 @@ cases['7 one side reordering keeps its order exactly'] = async () => {
 };
 
 /* ── random interleavings ── */
+cases['killed between saving the merge base and the plan: the other phone keeps its change'] = async () => {
+  for (const at of ['nl_plan', 'nl_plan_base']) {
+    const { srv, A, a, b } = await pair();
+    A.offline(); addEx(a, 'mon', 'A move'); await settle();
+    addEx(b, 'tue', 'B move'); await settle();
+    a.run(`const _s = localStorage.setItem.bind(localStorage); localStorage.setItem = (k, v) => { if (k === (typeof LS === 'object' && '${at}' === 'nl_plan_base' ? LS.base : LS.plan) && !window.done) { window.done = 1; throw new Error('killed'); } _s(k, v); }`);
+    A.reconnect(); await settle();
+    assert(a.run('window.done'), 'the kill never happened');
+    A.close(); const t = A.open(); await settle(); t.run(SYNC); await settle();
+    assert(serverNames(srv, 'tue').includes('B move'), `${at}: B move reverted`);
+    assert(serverNames(srv, 'mon').includes('A move'), `${at}: A move lost`);
+  }
+};
 async function random(seed) {
   let x = seed * 2654435761 % 2147483647 || 1;
   const rnd = (n) => (x = (x * 48271) % 2147483647) % n;

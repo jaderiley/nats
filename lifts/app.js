@@ -525,7 +525,7 @@ function reconcile(row, logRows, sesRows) {
     } else if (BASE ? ts(row.updated_at) > ts(BASE.stamp) : ts(row.updated_at) >= ts(PLAN.updatedAt) || isStarter(PLAN)) {
       adopt();
     }
-    save(LS.base, BASE); storePlan();
+    storePlan(); save(LS.base, BASE); // plan first: killed in between, the next sync merges again. The other way round it undid the other phone's change
   }
   // rows of a deleted id never go up again
   PENDING = PENDING.filter((p) => !(isAdd(p) && DELETED[p.row.id]));
