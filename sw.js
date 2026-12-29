@@ -1,7 +1,7 @@
 /* Nat's hub service worker — offline shell cache for the launcher page only.
    The lifts/ and study/ apps register their own workers with narrower scopes,
    which take precedence for their pages. Bump VERSION when the hub changes. */
-const VERSION = 'v1';
+const VERSION = 'v2'; // v2: an update clears only this app's own old offline copy
 const CACHE = `nats-hub-${VERSION}`;
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png'];
 
@@ -11,7 +11,7 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('nats-hub-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())
   );
 });
 

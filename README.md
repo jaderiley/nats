@@ -7,7 +7,7 @@ Nats' personal app suite — a hub page with an app per life area, each installa
 | App | Path | Vibe | What it is |
 |---|---|---|---|
 | Hub | `/` | cream | Launcher page linking every app, with live mini-stats |
-| Nats Lifts 💪 | `/lifts/` | pink | Gym tracker — weekly split, session mode, progressive overload (PIN 7247) |
+| Nats Lifts 💪 | `/lifts/` | pink | Gym tracker — weekly split, session mode, progressive overload (opens with a device key) |
 | Nats Study 🌱 | `/study/` | green | Study garden — a procedurally-grown tree per subject, focus timer, daily goal |
 
 ## Stack
