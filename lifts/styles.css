@@ -54,6 +54,7 @@ a { color: var(--pink); text-decoration: none; }
   background: #FFF1E2; color: #7A4B18; border-bottom: 1px solid #F6DCC0;
   font-size: 13px; line-height: 1.35; font-weight: 500;
 }
+.syncbar[hidden] { display: none; } /* display:flex would beat the hidden attr and leave an empty strip */
 .syncbar span { flex: 1; }
 .syncbar button {
   flex: none; padding: 8px 12px; border-radius: 12px; font-size: 13px;
@@ -226,8 +227,8 @@ a { color: var(--pink); text-decoration: none; }
 .sess-item { margin-bottom: 6px; }
 .cue { font-size: 12.5px; font-weight: 600; color: var(--muted); margin: 3px 4px 0 62px; }
 .cue b { color: var(--pink); font-weight: 800; }
-.ql-toggle { text-align: right; margin: 4px 4px 10px; }
-.ql-toggle button { font-size: 12px; font-weight: 700; color: var(--pink); }
+.ql-toggle { text-align: right; margin: 0 0 2px; }
+.ql-toggle button { padding: 13px 8px; font-size: 12px; font-weight: 700; color: var(--pink); }
 .quicklog {
   display: flex; gap: 7px; margin: 6px 0 4px; padding: 0 4px; align-items: stretch;
 }

@@ -937,6 +937,7 @@ function quickLog(exId) {
   const w = parseW($(`#qlw-${CSS.escape(exId)}`).value);
   if (!Number.isFinite(w) || w < 0) { toast('Pop in a weight first 😊'); return; }
   const isPR = addLog(exId, w, null, todayISO());
+  toggleQuick(exId); // this one is done: close it, the others stay open
   if (isPR && w > 0) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
   if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); save(LS.active, ACTIVE); }
   render();
@@ -947,6 +948,7 @@ function quickCardio(exId) {
   if (!Number.isFinite(min) || min <= 0) { toast('Pop in the minutes first 😊'); return; }
   if (!Number.isFinite(steps) || steps < 0) { toast('And the steps 😊'); return; }
   const isPR = addCardioLog(exId, min, steps, todayISO());
+  toggleQuick(exId);
   const pace = fmtPace(steps / min);
   if (isPR) { confetti(); toast(`New best pace — ${pace}! 🎉`); } else toast(`Logged ${pace} ✓`);
   if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); save(LS.active, ACTIVE); }
@@ -1393,7 +1395,16 @@ function render() {
   else if (route === 'prs') html = viewPRs();
   else html = viewHome();
   if (html) {
+    // weights typed but not logged yet survive logging or ticking another exercise
+    const open = route === 'session' && location.hash === lastRenderKey
+      ? Array.from(document.querySelectorAll('.quicklog')).filter((q) => q.style.display === 'flex')
+        .map((q) => [q.id, Array.from(q.querySelectorAll('input'), (i) => [i.id, i.value])]) : [];
     app.innerHTML = `<div class="fade-in">${html}</div>`;
+    open.forEach(([id, vals]) => {
+      const q = document.getElementById(id); if (!q) return;
+      q.style.display = 'flex';
+      vals.forEach(([i, v]) => { const el = document.getElementById(i); if (el) el.value = v; });
+    });
     if (location.hash !== lastRenderKey) window.scrollTo(0, 0); // keep scroll on same-view re-renders (picker/session toggles)
     lastRenderKey = location.hash;
   }

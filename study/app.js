@@ -14,7 +14,7 @@ const LS = { state: 'ns_state', sessions: 'ns_sessions', pending: 'ns_pending', 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now() + '-' + Math.random().toString(36).slice(2));
-const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const todayISO = (d = new Date()) => { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fmtDate = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number); return `${d} ${MONTHS[m - 1]}`; };
 function fmtDur(min) {
@@ -487,7 +487,8 @@ function finishFocus(silent) {
   if (mins >= 1) {
     const row = {
       id: uuid(), subject_id: ACTIVE.subjectId, started_at: ACTIVE.startedAt,
-      minutes: mins, distractions: ACTIVE.distractions, logged_at: todayISO(),
+      minutes: mins, distractions: ACTIVE.distractions,
+      logged_at: silent ? todayISO(new Date(ACTIVE.startedAt)) : todayISO(), // forgotten one: the day it was done
     };
     SESSIONS.push(row);
     PENDING.push({ t: 'session', row });
@@ -899,7 +900,12 @@ window.addEventListener('offline', () => setSync('offline'));
   // BUG FIX: boot never flushed. A session queued while offline sat in PENDING
   // until she happened to finish another one — sometimes for weeks, and it only
   // ever lived on this phone until then.
-  pull().then(() => { render(); return flush(); }).then(render);
+  // redraw with what arrived, but never over a name she is typing
+  const redraw = () => {
+    if (Array.from(document.querySelectorAll('#app .text-input')).some((i) => i === document.activeElement || i.value !== i.defaultValue)) return;
+    render();
+  };
+  pull().then(() => { redraw(); return flush(); }).then(redraw);
   setInterval(pull, 5 * 60e3);
   setInterval(() => { if (navigator.onLine && PENDING.length) flush(); }, 60e3);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => { });
