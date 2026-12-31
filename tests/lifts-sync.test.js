@@ -321,26 +321,57 @@ const lifter = async (...before) => { // a phone with these weights logged for l
   return { srv, A, t, n: () => t.run("logsFor('leg-press').length") - before.length, last: () => Number(t.run("logsFor('leg-press')[0].weight")), asked: () => t.run("$('#ask-leg-press').innerHTML") };
 };
 const typeAnd = { quick: (t, w) => t.run(`location.hash = '#session/mon'; $('#qlw-leg-press').value = '${w}'; quickLog('leg-press')`), page: (t, w) => t.run(`location.hash = '#ex/mon/leg-press'; $('#lw').value = '${w}'; $('#ld').value = todayISO(); fullLog('mon', 'leg-press')`) };
+const waits = (t) => t.run("isAsked('q:leg-press') || isAsked('w:leg-press')");
+const age = (t) => t.run("{ const d = drafts(); for (const k in d) if (d[k].asked) d[k].asked -= 5000; save(LS.drafts, d); if (FINISH_TAP) FINISH_TAP.at -= 5000; }"); // a moment later, not a double tap
 cases['use: 425 instead of 42.5 asks once, with the likely weight as a tap, and never blocks'] = async () => {
   for (const [where, put] of Object.entries(typeAnd)) {
     const start = async () => { const x = await lifter(37.5, 40); x.t.run("startSession('mon')"); return x; };
     let x = await start(); put(x.t, '425'); assert.strictEqual(x.n(), 0, where + ': not logged yet'); assert.deepStrictEqual(j(x.t.run('ACTIVE.done')), [], 'not ticked either');
-    assert.match(x.asked(), /425kg\? Last time it was 40kg/); assert.match(x.asked(), /42\.5kg/);
-    x.t.run('askGuess()'); assert.strictEqual(x.last(), 42.5, where); assert.strictEqual(x.n(), 1); assert.strictEqual(x.t.run('ASK'), null); assert.strictEqual(x.t.run('liftingPower()'), 43);
-    x = await start(); put(x.t, '425'); x.t.run('askYes()'); assert.strictEqual(x.last(), 425, where + ': yes is yes'); assert.strictEqual(x.n(), 1);
+    assert.match(x.asked(), /425kg\? Last time it was 40kg[\s\S]*Not logged yet/); assert.match(x.asked(), /42\.5kg/);
+    x.t.run("askGuess('leg-press')"); assert.strictEqual(x.last(), 42.5, where); assert.strictEqual(x.n(), 1); assert.strictEqual(waits(x.t), false); assert.strictEqual(x.t.run('liftingPower()'), 43);
+    x = await start(); put(x.t, '425'); x.t.run("askYes('leg-press')"); assert.strictEqual(x.last(), 425, where + ': yes is yes'); assert.strictEqual(x.n(), 1);
+    x.t.run("askYes('leg-press'); askGuess('leg-press')"); assert.strictEqual(x.n(), 1, 'an answer given already does not count twice');
     // the same button again, a moment later, is a yes as well; a double tap is not
-    x = await start(); put(x.t, '425'); put(x.t, '425'); assert.strictEqual(x.n(), 0, 'double tap'); x.t.run('ASK.at -= 5000'); put(x.t, '425'); assert.strictEqual(x.last(), 425); assert.strictEqual(x.n(), 1);
+    x = await start(); put(x.t, '425'); put(x.t, '425'); assert.strictEqual(x.n(), 0, 'double tap'); age(x.t); put(x.t, '425'); assert.strictEqual(x.last(), 425); assert.strictEqual(x.n(), 1);
     // corrected by hand: the question is over; another slip asks again
-    x = await start(); put(x.t, '425'); put(x.t, '42,5'); assert.strictEqual(x.last(), 42.5); assert.strictEqual(x.t.run('ASK'), null);
+    x = await start(); put(x.t, '425'); put(x.t, '42,5'); assert.strictEqual(x.last(), 42.5); assert.strictEqual(waits(x.t), false);
     x = await start(); put(x.t, '425'); put(x.t, '4250'); assert.strictEqual(x.n(), 0); assert.match(x.asked(), /4250kg\?[\s\S]*42\.5kg/);
     // nothing likely to offer: change it, or yes
-    x = await start(); put(x.t, '99'); assert.strictEqual(x.n(), 0); assert(!/It's/.test(x.asked())); assert.match(x.asked(), /Change it/); x.t.run('askGuess()'); assert.strictEqual(x.n(), 0); assert.strictEqual(x.t.run('ASK'), null);
+    x = await start(); put(x.t, '99'); assert.strictEqual(x.n(), 0); assert(!/It's/.test(x.asked())); assert.match(x.asked(), /Change it/); x.t.run("askGuess('leg-press')"); assert.strictEqual(x.n(), 0); assert(waits(x.t), 'until she changes it');
   }
 };
-cases['use: the question goes when the number is changed or the screen is left'] = async () => {
-  const { t } = await lifter(40); t.run("startSession('mon')"); typeAnd.quick(t, '425'); t.run("lastRenderKey = location.hash; render()"); assert(t.run("$('#app').innerHTML").includes('Last time it was'), 'a redraw keeps it');
-  t.run("keepDraft({ value: '42', type: 'text', dataset: { draft: 'q:leg-press' } })"); assert.strictEqual(t.run('ASK'), null);
-  typeAnd.quick(t, '425'); t.run("location.hash = '#prs'; render()"); assert.strictEqual(t.run('ASK'), null);
+cases['use: a set waiting for its answer never goes without a word: other box, other screen, restart, and the number changed'] = async () => {
+  const x = await lifter(40), { A } = x; let { t } = x; t.run("startSession('mon')"); typeAnd.quick(t, '425');
+  const row = () => t.run("lastRenderKey = null; location.hash = '#session/mon'; render(); $('#app').innerHTML"), seen = (h) => /value="425"/.test(h) && /425kg\? Last time it was 40kg/.test(h);
+  t.run("toggleQuick(getDay('mon').exercises.find(e => e.id !== 'leg-press').id)"); assert(waits(t), 'another box opened'); assert(seen(row()));
+  // away and back, and the way out says so; also after another message
+  t.run("lastRenderKey = '#session/mon'; $('#toast').hidden = true; location.hash = '#prs'; render()"); assert.match(t.run("$('#toast').textContent"), /425kg for Leg Press is not logged yet/i); assert(seen(row()));
+  assert.match(t.run("viewDay('mon')"), /not logged yet/); assert(seen(t.run("viewExercise('mon', 'leg-press')")), 'on its own page as well');
+  A.close(); t = A.open(); await settle(); t.run('confetti = () => {}; CSS = { escape: (s) => s }'); assert(seen(row()), 'after a restart');
+  t.run("askYes('leg-press')"); assert.strictEqual(t.run("Number(lastLog('leg-press').weight)"), 425); assert.strictEqual(waits(t), false); assert(!seen(row()));
+  typeAnd.quick(t, '4250'); assert(waits(t)); t.run("keepDraft({ value: '42', type: 'text', dataset: { draft: 'q:leg-press' } })"); assert.strictEqual(waits(t), false, 'she is changing it');
+};
+cases['use: Finish goes to the question first; a second tap, or the answer, finishes'] = async () => {
+  const done = (t) => t.run('SESSIONS.length');
+  for (const how of ['again', 'answer', 'nothing ticked']) {
+    const { t, n } = await lifter(40); t.run("startSession('mon')"); if (how !== 'nothing ticked') t.run("toggleDone(getDay('mon').exercises.find(e => e.id !== 'leg-press').id)"); typeAnd.quick(t, '425');
+    let asks = 0; t.run('globalThis').__c = () => { asks++; return true; }; t.run('confirm = () => __c()');
+    t.run('finishSession(); finishSession()'); assert.strictEqual(done(t), 0, how); assert(t.run('!!ACTIVE')); assert.strictEqual(asks, 0); assert.match(t.run("$('#ask-leg-press').innerHTML"), /Not logged yet\. Tap Finish again/);
+    if (how === 'answer') { t.run("askGuess('leg-press')"); t.run('finishSession()'); assert.strictEqual(n(), 1); } else { age(t); t.run('finishSession()'); assert.strictEqual(n(), 0); assert(waits(t), 'what she typed is still there'); }
+    assert.strictEqual(done(t), how === 'nothing ticked' ? 0 : 1); assert.strictEqual(t.run('ACTIVE'), null);
+  }
+};
+cases['use: taking the exercise away while a set of it waits says so first'] = async () => {
+  for (const act of ["removeEx('mon', 'leg-press')", "toggleKind('mon', 'leg-press')", "applyTemplate('mon', 0)", "LIBRARY.push({ cat: 'x', items: ['Leg Press'] }); pickToggle('mon', LIBRARY.length - 1, 0)"]) {
+    const { t } = await lifter(40); t.run("getDay('mon').exercises.find(e => e.id === 'leg-press').name = 'Leg Press'; startSession('mon')"); typeAnd.quick(t, '425');
+    let said = ''; t.run('globalThis').__c = (m) => { said += m; return false; }; t.run('confirm = (m) => __c(m)'); t.run(act);
+    assert.match(said, /425kg for Leg Press is not logged yet/, act); assert(t.run("!!getEx('mon', 'leg-press') && !isCardioEx(getEx('mon', 'leg-press'))"), act + ': no is no'); assert(waits(t));
+  }
+};
+cases['use: a set with its own date waits on its page; in the workout it is not taken for one of today'] = async () => {
+  const { t, n } = await lifter(40); t.run("keepDraft({ value: '425', type: 'text', dataset: { draft: 'w:leg-press' } }); { const d = drafts(); d['w:leg-press'].asked = 1; d['d:leg-press'] = { v: '2026-01-05', at: Date.now() }; save(LS.drafts, d); }");
+  t.run("startSession('mon')"); assert(!/425kg\?/.test(t.run("viewSession('mon')"))); assert.match(t.run("viewExercise('mon', 'leg-press')"), /425kg\?[\s\S]*value="2026-01-05"/);
+  t.run("location.hash = '#session/mon'; $('#qlw-leg-press').value = '42.5'; quickLog('leg-press')"); assert.strictEqual(n(), 1); assert(waits(t), 'the other set still waits'); assert.match(t.run("viewExercise('mon', 'leg-press')"), /425kg\?[\s\S]*value="2026-01-05"/);
 };
 cases['use: no question the first time, after bodyweight, after a warm-up, or for a normal step up'] = async () => {
   const quiet = [[[], 425], [[0], 60], [[60, 20], 62.5], [[60, 20], 60], [[2.5], 5], [[2], 6], [[5], 12.5], [[10], 25], [[20], 39], [[40], 80], [[40], 0], [[40], 4]];
@@ -350,7 +381,7 @@ cases['use: no question the first time, after bodyweight, after a warm-up, or fo
 };
 cases['use: a wrong record taken out also corrects the PR, the lifting power, its line and the month, on both phones'] = async () => {
   const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = A.open(), b = B.open(); await settle(); for (const t of [a, b]) t.run('confetti = () => {}; CSS = { escape: (s) => s }');
-  a.run("addLog('leg-press', 40, null, todayISO()); startSession('mon')"); typeAnd.quick(a, '425'); a.run('askYes()'); await settle(60); b.run(SYNC); await settle(60);
+  a.run("addLog('leg-press', 40, null, todayISO()); startSession('mon')"); typeAnd.quick(a, '425'); a.run("askYes('leg-press')"); await settle(60); b.run(SYNC); await settle(60);
   for (const t of [a, b]) assert.strictEqual(t.run('liftingPower()'), 425);
   a.run("delLog(LOGS.find(l => Number(l.weight) === 425).id)"); typeAnd.page(a, '42.5'); assert.match(a.run("$('#toast').textContent"), /New PR — 42\.5kg/); await settle(60); b.run(SYNC); await settle(60);
   for (const t of [a, b]) {
