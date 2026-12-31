@@ -801,7 +801,7 @@ function archiveSubject(id) {
 
 function viewFocus(id) {
   const s = getSubject(id);
-  if (!s || !ACTIVE || ACTIVE.subjectId !== id) { location.hash = s ? `#subject/${id}` : ''; return ''; }
+  if (!s || !ACTIVE || ACTIVE.subjectId !== id) { location.replace(s ? `#subject/${id}` : '#'); return ''; } // replace: else the phone's back button lands here again and again
   const ms = elapsedMs();
   const liveMin = totalMin(id) + Math.floor(ms / 60000);
   lastTreeMin = liveMin;
