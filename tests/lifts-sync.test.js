@@ -234,6 +234,19 @@ cases['use: a removed workout stays removed, also when it was open again with a 
     assert.deepStrictEqual(workouts(u), [], by); assert.strictEqual(srv.sessions.size, 0, by); assert.strictEqual(u.run('PENDING.length'), 0, by);
   }
 };
+cases['use: a phone that was offline does not lower a workout that grew on the laptop since'] = async () => {
+  for (const how of ['offline', 'refused']) {
+    const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = A.open(); await settle();
+    tick(a, 'mon', 1); a.run('finishSession()'); await settle(60);
+    if (how === 'offline') A.offline(); else srv.hook = ({ phone: p, method, url }) => (p === 'A' && method === 'POST' && url.includes('/sessions') ? { status: 400 } : {});
+    a.run("startSession('mon'); toggleDone(getDay('mon').exercises[1].id); finishSession()"); await settle(60);
+    const b = B.open(); await settle(60); await new Promise((r) => setTimeout(r, 5));
+    tick(b, 'mon', 4); b.run('finishSession()'); await settle(60);
+    srv.hook = null; if (how === 'offline') A.reconnect(); else a.run('retrySync()'); await settle(80);
+    assert.deepStrictEqual([...srv.sessions.values()].map((s) => s.exercises_done), [4], how);
+    assert.deepStrictEqual(workouts(a), [['mon', 4]], how); assert.strictEqual(a.run('PENDING.length + FAILED.length'), 0, how);
+  }
+};
 for (const way of ['reconnect', 'restart', 'backup']) {
   cases[`1 stale plan, different days (${way})`] = async () => {
     const { srv, A, a, b } = await pair();

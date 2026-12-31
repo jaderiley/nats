@@ -510,6 +510,10 @@ const unsent = (row) => Object.keys(DELETED).filter((id) => !((row && row.data &
 
 function mergeRows(local, remote, kind) {
   const delKind = kind === 'log' ? 'dellog' : 'delsession';
+  // the same workout was added to later on another device: ours is the older one, so it doesn't go up
+  const newest = new Map((remote || []).map((r) => [r.id, ts(r.completed_at)]));
+  const outdated = (p) => p && p.t === 'session' && kind === 'session' && ts(p.row.completed_at) < newest.get(p.row.id);
+  PENDING = PENDING.filter((p) => !outdated(p)); FAILED = FAILED.filter((f) => !outdated(f.op));
   const waiting = FAILED.map((f) => f.op).concat(PENDING).filter((p) => p && p.t === kind).map((p) => p.row);
   const rows = remote || [];
   // SAFETY: an empty cloud table against a phone full of history is never
