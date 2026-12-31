@@ -373,6 +373,8 @@ function keepDraft(el) {
   save(LS.drafts, all);
 }
 function dropDrafts(exId) { save(LS.drafts, Object.fromEntries(Object.entries(drafts()).filter(([k]) => k.slice(k.indexOf(':') + 1) !== exId))); }
+// typed before midnight, looked at after it: say so, it would be logged under today
+const fromYesterday = (...keys) => keys.some((k) => draft(k) && todayISO(new Date(drafts()[k].at)) !== todayISO());
 const draftAttrs = (key, value = '') => `data-draft="${key}" value="${esc(draft(key) ?? value)}"`;
 // a date she picked only comes back together with what she typed for it
 const dateAttrs = (exId, ...fields) => `data-draft="d:${exId}" value="${esc((fields.some((f) => draft(`${f}:${exId}`)) && draft(`d:${exId}`)) || todayISO())}"`;
@@ -1011,6 +1013,7 @@ function viewSession(dayId) {
   const doneSet = new Set(ACTIVE.done);
   // coming back to this screen: what was typed but not logged is open, so it is seen
   const shown = (...keys) => (location.hash !== lastRenderKey && keys.some((k) => draft(k)) ? 'flex' : 'none');
+  const YESTERDAY = '<div class="cue">Typed yesterday, not logged yet</div>';
   const rows = d.exercises.map((e, i) => {
     const isDone = doneSet.has(e.id);
     const head = `<button class="ex-row${isDone ? ' done-ex' : ''}" onclick="toggleDone('${e.id}')">
@@ -1021,7 +1024,7 @@ function viewSession(dayId) {
       const bc = bestCardio(e.id);
       const cue = bc ? `Best: <b>${fmtPace(bc.c.pace)}</b> — chase it 🔥` : 'First time — set the pace ✨';
       return `<div class="sess-item">${head}
-      <div class="cue">${cue}</div>
+      <div class="cue">${cue}</div>${fromYesterday(`qm:${e.id}`, `qs:${e.id}`) ? YESTERDAY : ''}
       <div class="quicklog cardio" id="ql-${e.id}" style="display:${shown(`qm:${e.id}`, `qs:${e.id}`)}">
         <input type="text" inputmode="numeric" placeholder="min" id="qlm-${e.id}" ${draftAttrs(`qm:${e.id}`)}>
         <input type="text" inputmode="numeric" placeholder="steps" id="qls-${e.id}" ${draftAttrs(`qs:${e.id}`)}>
@@ -1034,7 +1037,7 @@ function viewSession(dayId) {
     const cue = last ? `Last: <b>${fmtW(last.weight)}</b> — beat it 💪` : 'First time — set the bar ✨';
     const prefill = last ? Number(last.weight) : '';
     return `<div class="sess-item">${head}
-      <div class="cue">${cue}</div>
+      <div class="cue">${cue}</div>${fromYesterday(`q:${e.id}`) ? YESTERDAY : ''}
       <div class="quicklog" id="ql-${e.id}" style="display:${shown(`q:${e.id}`)}">
         <button type="button" class="step" onclick="bump('qlw-${e.id}',-2.5)" aria-label="minus 2.5">−</button>
         <input type="text" inputmode="decimal" placeholder="kg" id="qlw-${e.id}" ${draftAttrs(`q:${e.id}`, prefill)}>
@@ -1151,7 +1154,7 @@ function viewExercise(dayId, exId) {
       <div class="field full"><label>Date</label><input type="date" id="ld" ${dateAttrs(e.id, 'w')}></div>
       <button class="log-save" onclick="fullLog('${d.id}','${e.id}')">Save lift ✨</button>
     </div>
-    ${draft(`w:${e.id}`) ? '<div class="prefill-hint">You typed this earlier. Tap ✨ to save it.</div>' : last ? `<div class="prefill-hint">Pre-filled with your last lift — tap ✨ to repeat, or nudge it up 📈</div>` : ''}
+    ${draft(`w:${e.id}`) ? `<div class="prefill-hint">${fromYesterday(`w:${e.id}`) ? 'You typed this yesterday. Check the date, then tap ✨ to save it.' : 'You typed this earlier. Tap ✨ to save it.'}</div>` : last ? `<div class="prefill-hint">Pre-filled with your last lift — tap ✨ to repeat, or nudge it up 📈</div>` : ''}
   </div>
   ${ls.length > 1 ? `<div class="card"><h3>Progress 📈</h3><div class="chart-wrap">${chartSVG(ls)}</div></div>` : ''}
   <div class="card">
@@ -1189,6 +1192,7 @@ function viewCardioExercise(d, e) {
       <div class="field full"><label>Date</label><input type="date" id="cd" ${dateAttrs(e.id, 'm', 's')}></div>
       <button class="log-save" onclick="fullCardio('${d.id}','${e.id}')">Save cardio ✨</button>
     </div>
+    ${fromYesterday(`m:${e.id}`, `s:${e.id}`) ? '<div class="prefill-hint">You typed this yesterday. Check the date, then tap ✨ to save it.</div>' : ''}
     <div class="prefill-hint">Pace = steps ÷ minutes. Beat your steps-per-minute to level up 📈</div>
   </div>
   ${cs.length > 1 ? `<div class="card"><h3>Pace over time 📈</h3><div class="chart-wrap">${chartSVG(cs.map((x) => ({ ...x.l, _pace: x.c.pace })), (p) => p._pace, ' spm')}</div></div>` : ''}
