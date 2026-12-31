@@ -919,7 +919,7 @@ const saveActive = () => { ACTIVE.lastAt = Date.now(); save(LS.active, ACTIVE); 
 // ticked but never finished: it still happened, so count it for when she did it
 function bankActive() {
   const a = ACTIVE; ACTIVE = null;
-  if (a && a.done && a.done.length && (a.lastAt || !a.sid)) { // sid without lastAt: reopened, nothing touched
+  if (a && a.done && a.done.length && (a.lastAt || !a.sid) && !(a.sid && DELETED[a.sid])) { // sid: a finished workout opened again. Without lastAt nothing was touched; removed since stays removed
     saveWorkout(a, a.lastAt || a.startedAt);
     const d = getDay(a.dayId);
     toast(`Saved your ${d ? d.label + ' ' : ''}workout ✓`);

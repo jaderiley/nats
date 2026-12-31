@@ -221,6 +221,19 @@ cases['use: last week\'s workout still on the screen: it is saved for last week,
     assert(!A.store.has('nl_active'), what);
   }
 };
+cases['use: a removed workout stays removed, also when it was open again with a new tick'] = async () => {
+  for (const by of ['this phone', 'laptop', 'laptop, phone closed']) {
+    const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), t = A.open(); await settle();
+    tick(t, 'mon', 2); t.run('finishSession()'); await settle(60);
+    t.run("startSession('mon'); toggleDone(getDay('mon').exercises[2].id)");
+    if (by === 'this phone') t.run('undoWorkout(SESSIONS[0].id)');
+    else { if (by.endsWith('closed')) A.close(); const b = B.open(); await settle(60); b.run('undoWorkout(SESSIONS[0].id)'); await settle(60); if (A.tabs.length) t.run('sync()'); }
+    await settle(60); A.close();
+    const a = JSON.parse(A.store.get('nl_active')); a.startedAt -= 7 * 3600e3; a.lastAt -= 7 * 3600e3; A.store.set('nl_active', JSON.stringify(a));
+    const u = A.open(); await settle(80);
+    assert.deepStrictEqual(workouts(u), [], by); assert.strictEqual(srv.sessions.size, 0, by); assert.strictEqual(u.run('PENDING.length'), 0, by);
+  }
+};
 for (const way of ['reconnect', 'restart', 'backup']) {
   cases[`1 stale plan, different days (${way})`] = async () => {
     const { srv, A, a, b } = await pair();
