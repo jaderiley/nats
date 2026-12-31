@@ -474,22 +474,29 @@ function deleteSession(id) { remove(id, 'delsession'); }
 const stampOf = (s) => [ts(s.completed_at), s.exercises_done];
 const isIn = (list, s) => (list || []).some((x) => same(x, stampOf(s)));
 const isOwn = (s) => isIn(load(LS.own, {})[s.id], s);
-function takeBack(row) {
+// asked = the workout as it was when she was asked; false = it changed since, so it stays
+function takeBack(asked) {
+  reloadRows();
+  const row = SESSIONS.find((s) => s.id === asked.id), own = load(LS.own, {})[asked.id];
+  if (!row || !same(stampOf(row), stampOf(asked)) || !isIn(own, row)) return false;
   const isIt = (p) => p && p.t === 'session' && p.row.id === row.id;
-  PENDING = PENDING.filter((p) => !isIt(p)).concat([{ t: 'takeback', id: row.id, own: load(LS.own, {})[row.id] }]);
+  PENDING = PENDING.filter((p) => !isIt(p)).concat([{ t: 'takeback', id: row.id, own }]);
   FAILED = FAILED.filter((f) => !isIt(f.op));
   SESSIONS = SESSIONS.filter((s) => s.id !== row.id);
   persistRows(); flush();
+  return true;
 }
+const TAKE_TRIES = 3; // a cloud that keeps the row anyway: stop asking and show it again
 // what the cloud shows now: gone = done; as we left it = hide it, the delete still has to go; added to = it stays
 function checkTakeBacks(sesRows) {
   const hide = new Set();
   PENDING = PENDING.filter((p) => {
     if (p.t !== 'takeback') return true;
     const r = (sesRows || []).find((x) => x.id === p.id);
-    if (r && isIn(p.own, r)) { hide.add(p.id); return true; }
-    if (r) toast('That workout stays: it was added to on another device 💗');
-    return !r && !p.sent;
+    const ours = r && isIn(p.own, r);
+    if (ours && !(p.tries >= TAKE_TRIES)) { hide.add(p.id); return true; }
+    if (r) toast(ours || !p.own ? 'That workout couldn\'t be removed, so it stays 💗' : 'That workout stays: it was added to on another device 💗');
+    return !r && !p.tries && !!p.own;
   });
   return hide;
 }
@@ -552,7 +559,7 @@ function pushOp(op) {
   if (op.t === 'dellog') return sb(`logs?id=eq.${op.id}`, { method: 'DELETE' });
   if (op.t === 'session') return sb('sessions', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
   if (op.t === 'delsession') return sb(`sessions?id=eq.${op.id}`, { method: 'DELETE' });
-  if (op.t === 'takeback') return Promise.all(op.own.map(([at, n]) => sb(`sessions?id=eq.${op.id}&completed_at=eq.${encodeURIComponent(new Date(at).toISOString())}&exercises_done=eq.${n}`, { method: 'DELETE' })));
+  if (op.t === 'takeback') return Promise.all((op.own || []).map(([at, n]) => sb(`sessions?id=eq.${op.id}&completed_at=eq.${encodeURIComponent(new Date(at).toISOString())}&exercises_done=eq.${n}`, { method: 'DELETE' })));
   return Promise.resolve();
 }
 
@@ -711,10 +718,11 @@ async function syncRound() {
       reloadRows();
     } catch (e) {
       if (!isPermanent(e)) throw e; // transient (offline, 5xx) — keep the queue, retry later
-      reloadRows(); quarantine(op, e);
+      reloadRows();
+      if (op.t === 'takeback') op.tries = TAKE_TRIES; else quarantine(op, e); // refused: the workout comes back, nothing is lost
     }
     // sent, but was it still ours by then? The next read tells
-    if (op.t === 'takeback' && !FAILED.some((f) => f.op && opKey(f.op) === key)) { PENDING = PENDING.map((p) => (opKey(p) === key ? { ...p, sent: true } : p)); save(LS.pending, PENDING); continue; }
+    if (op.t === 'takeback') { PENDING = PENDING.map((p) => (opKey(p) === key ? { ...p, tries: (op.tries || 0) + 1 } : p)); save(LS.pending, PENDING); continue; }
     // the same workout with more ticks may have been queued meanwhile: that one still has to go
     PENDING = PENDING.filter((p) => opKey(p) !== key || canon(p) !== canon(op));
     save(LS.pending, PENDING);
@@ -726,7 +734,7 @@ async function syncRound() {
 
 async function runSync() {
   try {
-    for (let i = 0; i < 4; i++) if (await syncRound()) break;
+    for (let i = 0; i < TAKE_TRIES + 2; i++) if (await syncRound()) break;
     if (!PENDING.length && !FAILED.length) save(LS.synced, new Date().toISOString());
     return true;
   } catch {
@@ -1110,7 +1118,9 @@ function finishSession() {
     if (!confirm(ours ? 'Nothing is ticked any more. Remove this workout?\n(your weight history stays saved)'
       : again ? 'Nothing is ticked here now. This workout may also count exercises from another device, so it stays as it is.\nLeave?'
       : 'Nothing is ticked yet, so this won\'t count as a workout.\nLeave anyway?')) return;
-    if (ours) { toast('Workout removed'); takeBack(again); }
+    ACTIVE = load(LS.active, null); // another tab may have been used while the question was on the screen
+    if (ACTIVE && ACTIVE.done.length) { render(); return; }
+    if (ours) toast(takeBack(again) ? 'Workout removed' : 'That workout was changed just now, so it stays 💗');
     ACTIVE = null; localStorage.removeItem(LS.active);
     location.hash = '';
     return;

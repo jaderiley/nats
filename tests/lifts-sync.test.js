@@ -211,6 +211,61 @@ cases['use: every tick taken off, nobody else touched it: removed, also offline,
   A.close(); A.online = true; const t = A.open(); await settle(100); b.run('sync()'); await settle(60);
   assert.deepStrictEqual(cloud(), [1]); for (const x of [t, b]) { assert.deepStrictEqual(workouts(x), [['tue', 1]]); assert.strictEqual(x.run('PENDING.length'), 0); }
 };
+// a database that says yes to a delete and does nothing, or refuses it
+const deaf = (srv, how) => {
+  const real = srv.handle, seen = [];
+  srv.handle = (m, u, h, b) => (m === 'DELETE' && how === 'ignored' ? [204, null] : real(m, u, h, b));
+  srv.hook = ({ method }) => { seen.push(method); return method === 'DELETE' && how === 'refused' ? { status: 403 } : {}; };
+  return seen;
+};
+cases['use: another tab saves while the question is on the screen: nothing of it is lost'] = async () => {
+  const start = async (sid) => {
+    const srv = server(), A = phone(srv, 'A'), a = A.open(); await settle();
+    if (sid) { tick(a, 'mon', 1); a.run('finishSession()'); await settle(60); }
+    a.run("startSession('mon')"); const t2 = A.open(); await settle(60); A.offline(); t2.run('confetti = () => {}');
+    const answer = async (other) => {
+      a.run('globalThis').__other = () => other(t2);
+      a.run(`said = ''; { const was = toast; toast = (m) => { said += m; was(m); }; } confirm = () => { __other(); return true; }; ${sid ? "toggleDone(getDay('mon').exercises[0].id);" : ''} finishSession()`);
+      await settle(); a.deliver(); t2.deliver(); A.reconnect(); await settle(100);
+    };
+    return { srv, A, a, t2, answer };
+  };
+  let s = await start(true); await s.answer((t) => t.run("addLog('leg-press', 77, null, todayISO())"));
+  assert.strictEqual(s.srv.logs.size, 1, 'the lift'); assert.strictEqual(s.a.run('LOGS.length'), 1); assert.strictEqual(s.srv.sessions.size, 0);
+  // the workout itself grew meanwhile
+  s = await start(true); await s.answer((t) => t.run("reloadRows(); ACTIVE = { dayId: 'mon', startedAt: Date.now(), done: getDay('mon').exercises.slice(0, 4).map((e) => e.id), sid: SESSIONS[0].id }; save(LS.active, ACTIVE); finishSession()"));
+  assert.deepStrictEqual([...s.srv.sessions.values()].map((x) => x.exercises_done), [4]);
+  s = await start(true); await s.answer((t) => t.run("reloadRows(); SESSIONS[0].exercises_done = 6; persistRows()"));
+  assert.strictEqual(s.a.run('PENDING.length'), 0); assert.strictEqual(s.srv.sessions.size, 1); assert(/stays/.test(s.a.run('said')));
+  // ticked in the other tab: those ticks are not thrown away
+  s = await start(false); await s.answer((t) => t.run("ACTIVE = load(LS.active, null); toggleDone(getDay('mon').exercises[2].id)"));
+  assert.strictEqual(JSON.parse(s.A.store.get('nl_active')).done.length, 1); assert.strictEqual(s.a.run('ACTIVE.done.length'), 1);
+};
+cases['use: a cloud that ignores or refuses the removal: a few tries, then the workout is shown again, no warning'] = async () => {
+  for (const how of ['ignored', 'refused']) {
+    const srv = server(), A = phone(srv, 'A'); let a = A.open(); await settle();
+    finish(a, 'tue'); tick(a, 'mon', 1); a.run('finishSession()'); await settle(60); const seen = deaf(srv, how);
+    a.run("said = ''; { const was = toast; toast = (m) => { said += m; was(m); }; } startSession('mon'); toggleDone(getDay('mon').exercises[0].id); finishSession()"); await settle(200);
+    a.run('sync()'); await settle(100); const said = a.run('said');
+    const n = seen.filter((m) => m === 'DELETE').length; assert(n >= 1 && n <= 3, how + ' deletes: ' + n);
+    A.close(); a = A.open(); await settle(100); for (let i = 0; i < 3; i++) { a.run('sync()'); await settle(100); }
+    assert.strictEqual(seen.filter((m) => m === 'DELETE').length, n, how); assert.strictEqual(a.run('SESSIONS.length'), 2, how);
+    assert.strictEqual(a.run('PENDING.length + FAILED.length'), 0, how); assert.strictEqual(a.run('syncWarning()'), ''); assert(/couldn't be removed/.test(said), said);
+  }
+};
+cases['use: the tries are kept when the app is closed in between'] = async () => {
+  const srv = server(), A = phone(srv, 'A'); let a = A.open(); await settle();
+  finish(a, 'tue'); tick(a, 'mon', 1); a.run('finishSession()'); await settle(60); const seen = deaf(srv, 'ignored'), h = srv.hook;
+  let dels = 0; srv.hook = (r) => { h(r); if (r.method === 'DELETE') dels++; return dels && r.method === 'GET' ? { status: 503 } : {}; };
+  a.run("startSession('mon'); toggleDone(getDay('mon').exercises[0].id); finishSession()"); await settle(100);
+  assert.strictEqual(dels, 1); A.close(); srv.hook = h; a = A.open(); await settle(200);
+  assert.strictEqual(seen.filter((m) => m === 'DELETE').length, 3); assert.strictEqual(a.run('SESSIONS.length'), 2); assert.strictEqual(a.run('PENDING.length'), 0);
+};
+cases['use: a removal without its record does not hold up the lifts behind it'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), a = A.open(); await settle(); const id = finish(a, 'tue'); await settle(60);
+  a.run(`PENDING.push({ t: 'takeback', id: '${id}' }, { t: 'takeback', id: 'gone' }); save(LS.pending, PENDING); addLog('leg-press', 77, null, todayISO())`); await settle(150);
+  assert.strictEqual(srv.logs.size, 1); assert.strictEqual(srv.sessions.size, 1); assert.strictEqual(a.run('SESSIONS.length'), 1); assert.strictEqual(a.run('PENDING.length + FAILED.length'), 0);
+};
 cases['use: nothing ticked here never touches the workout another device did today'] = async () => {
   const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), t = A.open(); await settle();
   tick(t, 'mon', 3); t.run('finishSession()'); await settle(60); const before = j([...srv.sessions.values()]);
