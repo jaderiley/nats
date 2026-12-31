@@ -87,21 +87,22 @@ function nextId(id) {
   do id = /[0-9a-f]{8}$/.test(id) ? id.slice(0, -8) + ((parseInt(id.slice(-8), 16) + 1) % 2 ** 32).toString(16).padStart(8, '0') : id + '-00000001'; while (gone.has(id));
   return id;
 }
-let REMOVED = null; // the last one taken out, for Undo
+let UNDO = []; // taken out in the last seconds {row, until}, newest last; every message shows the button
+const undoMore = () => UNDO.forEach((u) => { u.until = Date.now() + 8000; });
 function removeSession(id) {
   const row = SESSIONS.find((s) => s.id === id), subj = row && getSubject(row.subject_id);
   if (!subj) return;
   subj.removed = { ...subj.removed, [id]: new Date().toISOString() };
   SESSIONS = SESSIONS.filter((s) => s.id !== id); dropQueued(new Set([id]));
-  REMOVED = row;
+  UNDO.push({ row }); undoMore();
   saveState();
   PENDING.push({ t: 'delsession', id }); save(LS.pending, PENDING);
   render();
-  toast(`Removed ${fmtDur(row.minutes)} 🍂`, 'undoRemove()');
+  toast(`Removed ${fmtDur(row.minutes)} 🍂`, 'Undo');
 }
 function undoRemove() {
-  if (!REMOVED) return;
-  const row = { ...REMOVED, id: nextId(REMOVED.id) }; REMOVED = null; // a new id: the old one stays removed everywhere
+  const last = UNDO.pop(); if (!last) return;
+  const row = { ...last.row, id: nextId(last.row.id) }; undoMore(); // a new id: the old one stays removed everywhere
   if (!SESSIONS.some((s) => s.id === row.id)) { SESSIONS.push(row); PENDING.push({ t: 'session', row }); } // else the other device put it back already
   persistAll(); flush(); render();
   toast(`+${fmtDur(row.minutes)} is back 🌿`);
@@ -524,10 +525,12 @@ function updateSyncBar() {
 
 /* ── toast & leaf burst ── */
 let toastTimer = null;
-function toast(msg, undo) {
+function toast(msg, label) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
-  if (undo) t.innerHTML = `${esc(msg)}<button onclick="${undo}">Undo</button>`;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, undo ? 8000 : 2600);
+  UNDO = UNDO.filter((u) => u.until > Date.now());
+  const last = UNDO[UNDO.length - 1]; t.className = 'toast' + (last ? ' has-undo' : '');
+  if (last) t.innerHTML = `<span>${esc(msg)}</span><button onclick="undoRemove()">${label || `Undo ${fmtDur(last.row.minutes)}`}</button>`;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; UNDO = []; }, last ? Math.max(2600, last.until - Date.now()) : 2600);
 }
 function leafBurst(big) {
   const cv = $('#leaves'); const ctx = cv.getContext('2d');
