@@ -170,6 +170,13 @@ cases['a session sent or refused while another tab saves leaves the queue, and i
   }
 };
 
+cases['a timer already running at the update is noted from then on'] = async () => {
+  const A = phone(server(), 'A'), a = await open(A), id = plant(a, 'Maths'); a.run(`startFocus('${id}')`); await settle(); A.close();
+  const s = JSON.parse(A.store.get('ns_active')); delete s.seenAt; A.store.set('ns_active', JSON.stringify(s));
+  const b = await open(A); b.run(`location.hash = '#focus/${id}'`); b.timers.forEach((f) => f());
+  assert(Date.now() - JSON.parse(A.store.get('ns_active')).seenAt < 5e3);
+};
+
 /* run */
 (async () => {
   let bad = 0;

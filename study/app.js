@@ -629,7 +629,7 @@ document.addEventListener('pointerdown', () => { DIM_LAST = Date.now(); if (dimS
 let lastTreeMin = -1;
 setInterval(() => {
   if (!ACTIVE || !location.hash.startsWith('#focus/')) { if (dimShown) hideDim(); return; }
-  if (ACTIVE.running && !document.hidden && Date.now() - ACTIVE.seenAt > 10e3) { ACTIVE.seenAt = Date.now(); save(LS.active, ACTIVE); }
+  if (ACTIVE.running && !document.hidden && !(Date.now() - ACTIVE.seenAt <= 10e3)) { ACTIVE.seenAt = Date.now(); save(LS.active, ACTIVE); }
   const ms = elapsedMs();
   const timerEl = $('#f-timer'); if (timerEl) timerEl.textContent = fmtClock(ms);
   const liveEl = $('#f-live-min'); if (liveEl) liveEl.textContent = fmtDur(Math.floor(ms / 60000));
