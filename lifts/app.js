@@ -59,7 +59,7 @@ const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'x';
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now() + '-' + Math.random().toString(36).slice(2));
-const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const todayISO = (d = new Date()) => { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fmtDate = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number); return `${d} ${MONTHS[m - 1]}`; };
 const fmtDateFull = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number); return `${d} ${MONTHS[m - 1]} ${y}`; };
@@ -300,7 +300,7 @@ function weekStreak() {
 }
 function lastLog(exId) { const ls = logsFor(exId); return ls.length ? ls[0] : null; }
 function inThisMonth(iso) {
-  const now = new Date(); const s = String(iso);
+  const now = new Date(); const s = String(iso).length > 10 ? todayISO(new Date(iso)) : String(iso); // a time is stored in UTC: 00:30 on the 1st is still last month there
   return Number(s.slice(0, 4)) === now.getFullYear() && Number(s.slice(5, 7)) === now.getMonth() + 1;
 }
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -662,6 +662,16 @@ function refreshView() {
   const typing = Array.from(document.querySelectorAll('#app input')).some((i) => i === document.activeElement || i.value !== i.defaultValue);
   if (typing || document.querySelector('.quicklog[style*="flex"]')) { updateSyncBar(); return; }
   render();
+}
+
+/* A phone keeps the app open for days. On a new day, show today and move the date
+   box along, so a lift is not saved under yesterday. */
+let SHOWN_DAY = todayISO();
+function newDay() {
+  const was = SHOWN_DAY; SHOWN_DAY = todayISO();
+  if (SHOWN_DAY === was) return;
+  document.querySelectorAll('#app input[type=date]').forEach((i) => { if (i.value === was) i.value = i.defaultValue = SHOWN_DAY; });
+  refreshView();
 }
 
 /* Re-queue everything the cloud once rejected and try the whole lot again.
@@ -1384,7 +1394,7 @@ function viewSettings() {
   return `${backRow('Settings', '', '#')}
   ${warn ? `<div class="warn-card">${esc(warn)}</div>` : ''}
   <div class="card">
-    <div class="set-row"><div>Cloud sync<div class="hint">${esc(line)}${last ? ` · last backup ${fmtDate(last.slice(0, 10))}` : ' · never backed up yet'}</div></div>
+    <div class="set-row"><div>Cloud sync<div class="hint">${esc(line)}${last ? ` · last backup ${fmtDate(todayISO(new Date(last)))}` : ' · never backed up yet'}</div></div>
       <span class="sync-dot${st === 'ok' ? '' : ' ' + st}"></span></div>
     <div class="set-row"><div>Back up now<div class="hint">Push everything on this phone to the cloud</div></div>
       <button class="pill-btn" onclick="retrySync()">Back up</button></div>
@@ -1487,7 +1497,7 @@ function migratePlan(plan) {
   window.addEventListener('hashchange', render);
   window.addEventListener('online', () => sync());
   window.addEventListener('offline', () => setSync('offline'));
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { newDay(); sync(); } });
   // another tab changed something
   window.addEventListener('storage', (e) => {
     if (e.key && !e.key.startsWith('nl_')) return;
@@ -1500,6 +1510,7 @@ function migratePlan(plan) {
   // Keep trying in the background: anything waiting or unread retries each minute,
   // and an app left open re-reads every five.
   setInterval(() => {
+    newDay();
     if (document.visibilityState !== 'hidden' && (PENDING.length || READ_FAILED || Date.now() - LAST_READ > 5 * 60e3)) sync();
   }, 60e3);
   await sync();

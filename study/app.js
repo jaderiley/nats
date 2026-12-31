@@ -535,6 +535,7 @@ function discardFocus() {
 
 /* strict focus: leaving the app pauses growth instantly */
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) newDay();
   if (!ACTIVE) return;
   if (document.hidden) {
     if (STATE.strict && ACTIVE.running) pauseActive(true);
@@ -543,6 +544,18 @@ document.addEventListener('visibilitychange', () => {
     render();
   }
 });
+
+/* a phone keeps the app open for days: on a new day, start today's ring at zero */
+let SHOWN_DAY = todayISO();
+function newDay() {
+  if (SHOWN_DAY === todayISO()) return;
+  SHOWN_DAY = todayISO(); redraw();
+}
+// redraw with what changed, but never over a name she is typing
+function redraw() {
+  if (Array.from(document.querySelectorAll('#app .text-input')).some((i) => i === document.activeElement || i.value !== i.defaultValue)) return;
+  render();
+}
 
 /* ── dim (battery saver on long sessions) ── */
 let DIM_LAST = Date.now();
@@ -789,7 +802,7 @@ function viewSettings() {
       </div>
     </div>
     <div class="card">
-      <div class="set-row"><div><b>Cloud backup</b><span class="hint">${esc(syncLine())}${last ? ` · last backup ${fmtDate(last.slice(0, 10))}` : ' · never backed up yet'}</span></div>
+      <div class="set-row"><div><b>Cloud backup</b><span class="hint">${esc(syncLine())}${last ? ` · last backup ${fmtDate(todayISO(new Date(last)))}` : ' · never backed up yet'}</span></div>
         <span class="sync-dot${syncState() === 'ok' ? '' : ' ' + syncState()}"></span></div>
       <div class="set-row"><div><b>Back up now</b><span class="hint">Push everything on this phone to the cloud</span></div>
         <button class="pill-btn" onclick="retrySync()">Back up</button></div>
@@ -912,13 +925,9 @@ window.addEventListener('offline', () => setSync('offline'));
   // BUG FIX: boot never flushed. A session queued while offline sat in PENDING
   // until she happened to finish another one — sometimes for weeks, and it only
   // ever lived on this phone until then.
-  // redraw with what arrived, but never over a name she is typing
-  const redraw = () => {
-    if (Array.from(document.querySelectorAll('#app .text-input')).some((i) => i === document.activeElement || i.value !== i.defaultValue)) return;
-    render();
-  };
   pull().then(() => { redraw(); return flush(); }).then(redraw);
   setInterval(pull, 5 * 60e3);
+  setInterval(newDay, 60e3);
   setInterval(() => { if (navigator.onLine && PENDING.length) flush(); }, 60e3);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => { });
 })();
