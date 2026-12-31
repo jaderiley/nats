@@ -417,11 +417,11 @@ async function pull() {
   try {
     const known = new Set(SESSIONS.map((s) => s.id)), waiting = () => PENDING.concat(FAILED.map((f) => f.op)).filter((p) => p && p.t === 'session').map((p) => p.row.id);
     const before = waiting();
-    const [stateRow, sesRows] = await Promise.all([
-      readState(),
-      sbAll('study_sessions'),
-    ]);
-    if (stateRow && foldState(stateRow) && !PENDING.some((p) => p.t === 'state')) PENDING.push({ t: 'state' });
+    // the garden last: it is one read, so what is saved during the long one is in it
+    const sesRows = await sbAll('study_sessions');
+    const seen = localStorage.getItem(LS.base), stateRow = await readState();
+    // a save got through while this was on its way: the answer may be older, the next read has it
+    if (stateRow && localStorage.getItem(LS.base) === seen && foldState(stateRow) && !PENDING.some((p) => p.t === 'state')) PENDING.push({ t: 'state' });
     const delIds = new Set(PENDING.filter((p) => p.t === 'delsession').map((p) => p.id));
     // not in the answer, but still ours: waiting, refused, or finished while the cloud was answering
     const pendingAddIds = new Set([...before, ...waiting(), ...SESSIONS.map((s) => s.id).filter((id) => !known.has(id))]);

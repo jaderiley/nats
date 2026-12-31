@@ -142,6 +142,19 @@ cases['first start after the update: a change still waiting in an older garden g
   assert.strictEqual(t.run('PENDING.length'), 0);
 };
 
+cases['a change saved while a slow read is answering is not put back by that read'] = async () => {
+  for (const [slow, when] of [['study_sessions', 'after'], ['study_state', 'after']]) {
+    const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'); await settle();
+    let go, held = false; const gate = new Promise((r) => { go = r; });
+    srv.hook = ({ method, url }) => (!held && method === 'GET' && url.includes(slow) ? (held = true, { [when]: gate }) : {});
+    a.run('pull()'); await settle();
+    a.run(`$('#edit-name').value = 'Maths P2'; saveSubjectEdit('${id}')`); a.run('goalAdj(-30)'); await settle(60);
+    go(); await settle();
+    assert.strictEqual(a.run('STATE.subjects[0].name'), 'Maths P2', slow); assert.strictEqual(a.run('STATE.goalMin'), 510, slow);
+    assert.strictEqual(srv.study_state.data.goalMin, 510); assert.strictEqual(a.run('PENDING.length'), 0);
+  }
+};
+
 /* run */
 (async () => {
   let bad = 0;
