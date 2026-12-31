@@ -78,6 +78,23 @@ cases['two tabs, no internet: both sessions are kept and a running timer is not 
   A.reconnect(); await settle(80); assert.strictEqual(srv.study_sessions.size, 2);
 };
 
+// the app dies with the timer on, after 20 minutes on screen, and is opened again later
+const died = async (strict, laterH) => {
+  const A = phone(server(), 'A'), a = await open(A), id = plant(a, 'Maths'); a.run(`toggleStrict(${strict})`); await settle();
+  a.run(`startFocus('${id}')`); A.close();
+  const s = JSON.parse(A.store.get('ns_active')), t0 = Date.now() - laterH * 3600e3;
+  s.startedAt = new Date(t0).toISOString(); s.lastResume = t0; s.seenAt = t0 + 20 * 60e3; A.store.set('ns_active', JSON.stringify(s));
+  return open(A);
+};
+cases['flat battery on strict: only the time on screen counts'] = async () => {
+  const t = await died(true, 10); assert.strictEqual(Math.round(t.run('elapsedMs()') / 60e3), 20); assert.strictEqual(t.run('ACTIVE.running'), false);
+  assert.strictEqual((await died(true, 50)).run('allTimeMin()'), 20);
+};
+cases['not strict: a locked phone keeps counting, but a session forgotten for days never earns more than 14 hours'] = async () => {
+  assert.strictEqual(Math.round((await died(false, 3)).run('elapsedMs()') / 60e3), 180);
+  assert.strictEqual((await died(false, 82)).run('allTimeMin()'), 840);
+};
+
 /* run */
 (async () => {
   let bad = 0;

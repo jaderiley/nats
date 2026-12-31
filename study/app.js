@@ -511,7 +511,7 @@ function releaseWake() { try { wakeLock && wakeLock.release(); } catch { } wakeL
 
 function startFocus(id) {
   if (ACTIVE) { location.hash = `#focus/${ACTIVE.subjectId}`; return; }
-  ACTIVE = { subjectId: id, startedAt: new Date().toISOString(), accumMs: 0, running: true, lastResume: Date.now(), distractions: 0, awayPause: false };
+  ACTIVE = { subjectId: id, startedAt: new Date().toISOString(), accumMs: 0, running: true, lastResume: Date.now(), seenAt: Date.now(), distractions: 0, awayPause: false };
   save(LS.active, ACTIVE);
   acquireWake();
   DIM_LAST = Date.now();
@@ -527,16 +527,17 @@ function pauseActive(auto) {
 }
 function resumeActive() {
   if (!ACTIVE || ACTIVE.running) return;
-  ACTIVE.running = true; ACTIVE.lastResume = Date.now(); ACTIVE.awayPause = false;
+  ACTIVE.running = true; ACTIVE.lastResume = ACTIVE.seenAt = Date.now(); ACTIVE.awayPause = false;
   save(LS.active, ACTIVE);
   acquireWake(); DIM_LAST = Date.now();
   render();
 }
 function togglePauseBtn() { if (!ACTIVE) return; if (ACTIVE.running) pauseActive(false); else resumeActive(); }
 
+const FORGOTTEN_H = 14;
 function finishFocus(silent) {
   if (!ACTIVE) return;
-  const mins = Math.floor(elapsedMs() / 60000);
+  const mins = Math.min(Math.floor(elapsedMs() / 60000), silent ? FORGOTTEN_H * 60 : Infinity);
   const subj = getSubject(ACTIVE.subjectId);
   const wasToday = todayMin();
   if (mins >= 1) {
@@ -619,6 +620,7 @@ document.addEventListener('pointerdown', () => { DIM_LAST = Date.now(); if (dimS
 let lastTreeMin = -1;
 setInterval(() => {
   if (!ACTIVE || !location.hash.startsWith('#focus/')) { if (dimShown) hideDim(); return; }
+  if (ACTIVE.running && !document.hidden && Date.now() - ACTIVE.seenAt > 10e3) { ACTIVE.seenAt = Date.now(); save(LS.active, ACTIVE); }
   const ms = elapsedMs();
   const timerEl = $('#f-timer'); if (timerEl) timerEl.textContent = fmtClock(ms);
   const liveEl = $('#f-live-min'); if (liveEl) liveEl.textContent = fmtDur(Math.floor(ms / 60000));
@@ -965,8 +967,13 @@ window.addEventListener('storage', (e) => {
 
 /* ── boot ── */
 (function boot() {
-  // a session left running for 14h+ was clearly forgotten — bank what it earned
-  if (ACTIVE && Date.now() - Date.parse(ACTIVE.startedAt) > 14 * 3600e3) {
+  // strict, and the app died without a goodbye (flat battery): count up to when it was last on screen
+  if (ACTIVE && ACTIVE.running && STATE.strict && Date.now() - ACTIVE.seenAt > 30e3) {
+    ACTIVE.accumMs += Math.max(0, ACTIVE.seenAt - ACTIVE.lastResume); ACTIVE.running = false; ACTIVE.awayPause = true;
+    save(LS.active, ACTIVE);
+  }
+  // a session left running for 14h+ was clearly forgotten — bank what it earned, never more than those 14 hours
+  if (ACTIVE && Date.now() - Date.parse(ACTIVE.startedAt) > FORGOTTEN_H * 3600e3) {
     finishFocus(true);
   }
   if (ACTIVE) acquireWake();
