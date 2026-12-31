@@ -162,7 +162,6 @@ cases['a session sent or refused while another tab saves leaves the queue, and i
     let go; const gate = new Promise((r) => { go = r; });
     srv.hook = ({ method, url }) => (method === 'POST' && url.includes('study_sessions') ? { before: gate, status } : {});
     focus(a, id, 20); await settle(); b.deliver(); b.run('goalAdj(30)'); await settle(); a.deliver();
-    const posts = () => srv.writes.filter((w) => JSON.stringify(w).includes('study_sessions')).length;
     go(); await settle(80); a.deliver(); b.deliver(); await settle(40);
     assert.strictEqual(JSON.parse(A.store.get('ns_failed') || '[]').length, status ? 1 : 0, 'refused entries');
     assert.strictEqual(JSON.parse(A.store.get('ns_pending')).length, 0, 'waiting');
