@@ -419,6 +419,13 @@ function todaysWorkout(dayId, at) {
 function saveWorkout(a, at) {
   reloadRows();
   const { row: old, ticks } = todaysWorkout(a.dayId, at);
+  // opened again before midnight, saved after it: what that workout already counts stays there
+  const first = a.sid && !(old && old.id === a.sid) && SESSIONS.find((s) => s.id === a.sid);
+  if (first) {
+    const had = load(LS.ticks, {})[a.sid] || [];
+    a = { ...a, done: a.done.filter((id) => !had.includes(id)) };
+    if (!a.done.length) return first;
+  }
   const done = old && !(ticks && a.sid === old.id) ? [...new Set([...(ticks || []), ...a.done])] : a.done;
   let row;
   if (old) {

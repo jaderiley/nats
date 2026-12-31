@@ -247,6 +247,18 @@ cases['use: a phone that was offline does not lower a workout that grew on the l
     assert.deepStrictEqual(workouts(a), [['mon', 4]], how); assert.strictEqual(a.run('PENDING.length + FAILED.length'), 0, how);
   }
 };
+cases['use: a workout opened again and finished after midnight: each exercise counts once'] = async () => {
+  for (const extra of [1, 0]) {
+    const srv = server(), A = phone(srv, 'A'), t = A.open(); await settle();
+    const clock = (s) => t.run(`(() => { const R = globalThis.RealDate || (globalThis.RealDate = Date), off = new R('${s}').getTime() - R.now(); globalThis.Date = class extends R { constructor(...a) { super(...(a.length ? a : [R.now() + off])); } static now() { return R.now() + off; } }; })()`);
+    clock('2026-12-30T23:50:00'); tick(t, 'mon', 2); t.run('finishSession()');
+    t.run("startSession('mon')"); clock('2026-12-31T00:05:00');
+    if (extra) t.run("toggleDone(getDay('mon').exercises[2].id)");
+    t.run('finishSession()'); await settle(60);
+    assert.deepStrictEqual([...srv.sessions.values()].map((s) => s.exercises_done).sort(), extra ? [1, 2] : [2]);
+    assert(!A.store.has('nl_active'));
+  }
+};
 for (const way of ['reconnect', 'restart', 'backup']) {
   cases[`1 stale plan, different days (${way})`] = async () => {
     const { srv, A, a, b } = await pair();
