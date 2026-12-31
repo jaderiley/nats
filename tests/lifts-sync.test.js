@@ -211,6 +211,16 @@ cases['use: a workout added to while its first save is on the way, offline, or r
     assert.deepStrictEqual(workouts(t), [['mon', 2]], how); assert.strictEqual(t.run('PENDING.length + FAILED.length'), 0, how);
   }
 };
+cases['use: last week\'s workout still on the screen: it is saved for last week, a tick now is today\'s'] = async () => {
+  for (const what of ['render()', "toggleDone(getDay('mon').exercises[2].id); finishSession()", 'finishSession()']) {
+    const A = phone(server(), 'A'), t = A.open(); await settle();
+    tick(t, 'mon', 2); t.run('ACTIVE.startedAt -= 7 * 864e5; ACTIVE.lastAt -= 7 * 864e5; save(LS.active, ACTIVE)');
+    t.run("location.hash = '#session/mon'; " + what); await settle();
+    const got = j(t.run('SESSIONS.map((s) => [Math.round((Date.now() - Date.parse(s.completed_at)) / 864e5), s.exercises_done])')).sort((x, y) => y[0] - x[0]);
+    assert.deepStrictEqual(got, what.startsWith('toggle') ? [[7, 2], [0, 1]] : [[7, 2]], what);
+    assert(!A.store.has('nl_active'), what);
+  }
+};
 for (const way of ['reconnect', 'restart', 'backup']) {
   cases[`1 stale plan, different days (${way})`] = async () => {
     const { srv, A, a, b } = await pair();

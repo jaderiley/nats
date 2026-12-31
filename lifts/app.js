@@ -926,6 +926,8 @@ function bankActive() {
   }
   localStorage.removeItem(LS.active);
 }
+// a tick on a screen left open since an earlier workout belongs to a new one
+function freshActive() { if (ACTIVE && isStale(ACTIVE)) startSession(ACTIVE.dayId); }
 function startSession(dayId) {
   ACTIVE = load(LS.active, null);
   if (!ACTIVE || ACTIVE.dayId !== dayId || isStale(ACTIVE)) { // else: carry on, ticks and all
@@ -938,6 +940,7 @@ function startSession(dayId) {
 }
 function viewSession(dayId) {
   const d = getDay(dayId); if (!d) { location.hash = ''; return ''; }
+  if (ACTIVE && isStale(ACTIVE)) bankActive(); // this screen was left open: that workout is over
   // the phone's back button after Finish lands here: only the Start button starts a workout
   if (!ACTIVE || ACTIVE.dayId !== dayId) { location.replace(`#day/${dayId}`); return ''; }
   const doneSet = new Set(ACTIVE.done);
@@ -992,6 +995,7 @@ function viewSession(dayId) {
 
 function toggleDone(exId) {
   if (!ACTIVE) return;
+  freshActive();
   const i = ACTIVE.done.indexOf(exId);
   if (i >= 0) ACTIVE.done.splice(i, 1); else ACTIVE.done.push(exId);
   saveActive();
@@ -1007,6 +1011,7 @@ function quickLog(exId) {
   const isPR = addLog(exId, w, null, todayISO());
   toggleQuick(exId); // this one is done: close it, the others stay open
   if (isPR && w > 0) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
+  freshActive();
   if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); saveActive(); }
   render();
 }
@@ -1019,6 +1024,7 @@ function quickCardio(exId) {
   toggleQuick(exId);
   const pace = fmtPace(steps / min);
   if (isPR) { confetti(); toast(`New best pace — ${pace}! 🎉`); } else toast(`Logged ${pace} ✓`);
+  freshActive();
   if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); saveActive(); }
   render();
 }
