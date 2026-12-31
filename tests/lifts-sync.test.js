@@ -122,6 +122,30 @@ async function pair(code = NEW) {
 }
 
 const cases = {};
+// a workout she ticked but never finished
+const tick = (t, day, n) => { t.run(`confetti = () => {}; startSession('${day}')`); for (let i = 0; i < n; i++) t.run(`toggleDone(getDay('${day}').exercises[${i}].id)`); };
+const workouts = (t) => j(t.run('SESSIONS.map(s => [s.day_id, s.exercises_done])'));
+cases['use: ticked, never finished, opened the next day: the workout counts for when it was done'] = async () => {
+  const A = phone(server(), 'A'), t = A.open(); await settle();
+  tick(t, 'thu', 3); A.close();
+  const a = JSON.parse(A.store.get('nl_active')); const past = 14 * 3600e3;
+  a.startedAt -= past; if (a.lastAt) a.lastAt -= past;
+  A.store.set('nl_active', JSON.stringify(a));
+  const u = A.open(); await settle();
+  assert.deepStrictEqual(workouts(u), [['thu', 3]]);
+  assert(Math.abs(Date.parse(u.run('SESSIONS[0].completed_at')) - (Date.now() - past)) < 60e3, 'time it was done');
+  assert(!A.store.has('nl_active')); A.close(); A.open(); await settle();
+  assert.strictEqual(A.tabs[0].run('SESSIONS.length'), 1, 'counted once');
+};
+cases['use: Start again on the same day carries on; starting another day keeps the first'] = async () => {
+  const A = phone(server(), 'A'), t = A.open(); await settle();
+  tick(t, 'mon', 2); t.run("startSession('mon')");
+  assert.strictEqual(t.run('ACTIVE.done.length'), 2, 'ticks kept');
+  t.run("startSession('thu')");
+  assert.deepStrictEqual(workouts(t), [['mon', 2]]);
+  t.run("startSession('fri')"); // nothing ticked on Thursday: no workout
+  assert.deepStrictEqual(workouts(t), [['mon', 2]]);
+};
 for (const way of ['reconnect', 'restart', 'backup']) {
   cases[`1 stale plan, different days (${way})`] = async () => {
     const { srv, A, a, b } = await pair();

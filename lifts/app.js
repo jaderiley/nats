@@ -399,8 +399,8 @@ function remove(id, t) {
   persistRows(); flush();
 }
 function deleteLog(id) { remove(id, 'dellog'); }
-function addSession(dayId, done) {
-  const row = { id: uuid(), day_id: dayId, completed_at: new Date().toISOString(), duration_min: null, exercises_done: done };
+function addSession(dayId, done, at) {
+  const row = { id: uuid(), day_id: dayId, completed_at: new Date(at || Date.now()).toISOString(), duration_min: null, exercises_done: done };
   reloadRows();
   SESSIONS.push(row);
   PENDING.push({ t: 'session', row });
@@ -855,7 +855,7 @@ function viewDay(dayId) {
   return `${backRow(`${d.emoji} ${esc(d.focus)}`, `${esc(d.label)} · ${meta}`, '#', `<button class="pill-btn" onclick="location.hash='#edit/${d.id}'">✏️ Edit</button>`)}
   ${doneSess ? `<div class="done-banner">✅ Done this week<button onclick="undoWorkout('${doneSess.id}')">Undo</button></div>` : ''}
   ${d.note ? `<div class="day-note">${esc(d.note)}</div>` : ''}
-  ${d.exercises.length ? `<button class="start-btn" onclick="startSession('${d.id}')">Start workout 💪</button>${rows}` :
+  ${d.exercises.length ? `<button class="start-btn" onclick="startSession('${d.id}')">${ACTIVE && ACTIVE.dayId === d.id && !isStale(ACTIVE) ? 'Continue' : 'Start'} workout 💪</button>${rows}` :
     `<div class="empty">No exercises here yet.<br>Tap <b>✏️ Edit</b> to add some!</div>`}`;
 }
 function undoWorkout(id) {
@@ -864,9 +864,26 @@ function undoWorkout(id) {
 }
 
 /* ── session mode ── */
+// after this long a workout in progress was left open, not still going
+const isStale = (a) => Date.now() - a.startedAt >= 6 * 3600e3;
+const saveActive = () => { ACTIVE.lastAt = Date.now(); save(LS.active, ACTIVE); };
+// ticked but never finished: it still happened, so count it for when she did it
+function bankActive() {
+  const a = ACTIVE; ACTIVE = null;
+  if (a && a.done && a.done.length) {
+    addSession(a.dayId, a.done.length, a.lastAt || a.startedAt);
+    const d = getDay(a.dayId);
+    toast(`Saved your ${d ? d.label + ' ' : ''}workout ✓`);
+  }
+  localStorage.removeItem(LS.active);
+}
 function startSession(dayId) {
-  ACTIVE = { dayId, startedAt: Date.now(), done: [] };
-  save(LS.active, ACTIVE);
+  ACTIVE = load(LS.active, null);
+  if (!ACTIVE || ACTIVE.dayId !== dayId || isStale(ACTIVE)) { // else: carry on, ticks and all
+    bankActive();
+    ACTIVE = { dayId, startedAt: Date.now(), done: [] };
+    save(LS.active, ACTIVE);
+  }
   location.hash = `#session/${dayId}`;
 }
 function viewSession(dayId) {
@@ -926,7 +943,7 @@ function toggleDone(exId) {
   if (!ACTIVE) return;
   const i = ACTIVE.done.indexOf(exId);
   if (i >= 0) ACTIVE.done.splice(i, 1); else ACTIVE.done.push(exId);
-  save(LS.active, ACTIVE);
+  saveActive();
   render();
 }
 function toggleQuick(exId) {
@@ -939,7 +956,7 @@ function quickLog(exId) {
   const isPR = addLog(exId, w, null, todayISO());
   toggleQuick(exId); // this one is done: close it, the others stay open
   if (isPR && w > 0) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
-  if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); save(LS.active, ACTIVE); }
+  if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); saveActive(); }
   render();
 }
 function quickCardio(exId) {
@@ -951,14 +968,14 @@ function quickCardio(exId) {
   toggleQuick(exId);
   const pace = fmtPace(steps / min);
   if (isPR) { confetti(); toast(`New best pace — ${pace}! 🎉`); } else toast(`Logged ${pace} ✓`);
-  if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); save(LS.active, ACTIVE); }
+  if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); saveActive(); }
   render();
 }
 function finishSession() {
   ACTIVE = load(LS.active, null); // another tab may have finished it already
   if (!ACTIVE) { location.hash = ''; return; }
   const d = getDay(ACTIVE.dayId);
-  const row = addSession(ACTIVE.dayId, ACTIVE.done.length);
+  const row = addSession(ACTIVE.dayId, ACTIVE.done.length, isStale(ACTIVE) && ACTIVE.lastAt);
   ACTIVE = null; localStorage.removeItem(LS.active);
   confetti();
   toast(`${d ? d.emoji + ' ' : ''}Crushed it — ${row.exercises_done} exercise${row.exercises_done === 1 ? '' : 's'} done!`);
@@ -1451,10 +1468,8 @@ function migratePlan(plan) {
   delete PLAN.writes;
   storePlan();
   // resume an unfinished workout if one was left open
-  if (ACTIVE && !location.hash.startsWith('#session/')) {
-    if (Date.now() - ACTIVE.startedAt < 6 * 3600e3) location.hash = `#session/${ACTIVE.dayId}`;
-    else { ACTIVE = null; localStorage.removeItem(LS.active); }
-  }
+  if (ACTIVE && isStale(ACTIVE)) bankActive();
+  else if (ACTIVE && !location.hash.startsWith('#session/')) location.hash = `#session/${ACTIVE.dayId}`;
   render();
   window.addEventListener('hashchange', render);
   window.addEventListener('online', () => sync());
