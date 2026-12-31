@@ -956,6 +956,12 @@ function render() {
 window.addEventListener('hashchange', render);
 window.addEventListener('online', () => { flush(); });
 window.addEventListener('offline', () => setSync('offline'));
+// another tab changed something: take it over, or our next save would put the old list back
+window.addEventListener('storage', (e) => {
+  if (e.key && !e.key.startsWith('ns_')) return;
+  STATE = load(LS.state, null) || STATE; SESSIONS = load(LS.sessions, []); PENDING = load(LS.pending, []); FAILED = load(LS.failed, []); ACTIVE = load(LS.active, null);
+  updateSyncBar(); redraw();
+});
 
 /* ── boot ── */
 (function boot() {

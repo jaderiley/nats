@@ -67,6 +67,17 @@ cases['Finish while a slow read is still answering: the session stays'] = async 
   assert.strictEqual(srv.study_sessions.size, 2); assert.strictEqual(a.run('allTimeMin()'), 53);
 };
 
+cases['two tabs, no internet: both sessions are kept and a running timer is not wiped'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  const b = await open(A); A.offline();
+  focus(a, id, 20); b.deliver(); focus(b, id, 33); a.deliver();
+  assert.strictEqual(JSON.parse(A.store.get('ns_sessions')).length, 2);
+  assert.strictEqual(JSON.parse(A.store.get('ns_pending')).filter((p) => p.t === 'session').length, 2);
+  a.run(`startFocus('${id}')`); b.deliver(); b.run('goalAdj(30)');
+  assert(A.store.has('ns_active'), 'timer still running');
+  A.reconnect(); await settle(80); assert.strictEqual(srv.study_sessions.size, 2);
+};
+
 /* run */
 (async () => {
   let bad = 0;
