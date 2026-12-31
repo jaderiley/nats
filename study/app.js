@@ -121,10 +121,10 @@ function showAllSess(id) { allSessOf = id; render(); }
    `tucks` counts both: odd = tucked away, even = in the garden, and between devices the highest
    counts. `archived` alone (v8 and before) is a first time away. Those versions keep `tucks` but
    go on saying archived: true, so that is left as it is and never read once there is a count. */
-const tucksOf = (s) => s.tucks || (s.archived ? 1 : 0);
+const tucksOf = (s) => (Number.isSafeInteger(s.tucks) && s.tucks >= 0 ? s.tucks : s.archived ? 1 : 0); // a damaged count is no count
 const isTucked = (s) => tucksOf(s) % 2 === 1;
 function setTucks(s, n) {
-  if (n > 1) s.tucks = n;
+  if (n > 1) s.tucks = n; else delete s.tucks;
   if (n % 2) s.archived = true; else delete s.archived;
 }
 // true = done; false = it already was, here or in another tab
@@ -1079,6 +1079,12 @@ window.addEventListener('storage', (e) => {
 
 /* ── boot ── */
 (function boot() {
+  // the app died in the middle of Finish: the session is saved, its timer still there. Not twice; and make sure it is sent
+  const saved = ACTIVE && SESSIONS.find((s) => s.subject_id === ACTIVE.subjectId && Date.parse(s.started_at) === Date.parse(ACTIVE.startedAt));
+  if (saved) {
+    if (!PENDING.some((p) => p.t === 'session' && p.row.id === saved.id)) PENDING.push({ t: 'session', row: saved });
+    ACTIVE = null; persistAll();
+  }
   // strict, and the app died without a goodbye (flat battery): count up to when it was last on screen
   if (ACTIVE && ACTIVE.running && STATE.strict && Date.now() - ACTIVE.seenAt > 30e3) {
     ACTIVE.accumMs += Math.max(0, ACTIVE.seenAt - ACTIVE.lastResume); ACTIVE.running = false; ACTIVE.awayPause = true;

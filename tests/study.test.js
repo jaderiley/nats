@@ -392,6 +392,25 @@ cases['a phone still on v7 or v8 does not undo a bring-back, loses nothing, and 
     tuck(now, id); await calm(srv, now, a); assert.deepStrictEqual(tucked(a), ['Maths']);
   }
 };
+cases['a damaged count of tucking away counts as missing: nothing sticks or grows'] = async () => {
+  for (const bad of ['"3"', '-1', '1.5', '1e300', 'null', '{}', 'true', '[5]']) for (const archived of [true, false]) {
+    const { srv, a, b, id } = await two(); srv.study_state.data.subjects[0].tucks = JSON.parse(bad); if (archived) srv.study_state.data.subjects[0].archived = true;
+    srv.study_state.updated_at = srv.study_state.data.updatedAt = new Date(Date.now() + 5).toISOString(); await calm(srv, a, b);
+    for (const t of [a, b]) assert.deepStrictEqual(tucked(t), archived ? ['Maths'] : [], bad);
+    for (let i = 0; i < 2; i++) { (a.run(`isTucked(getSubject('${id}'))`) ? back : tuck)(a, id); await calm(srv, a, b); assert.strictEqual(tucked(b).length, tucked(a).length, bad); assert.strictEqual(tucked(b).length, (archived ? 0 : 1) ^ i, bad); }
+    assert(srv.study_state.data.subjects[0].tucks <= 3, bad); assert.strictEqual(mins(b), 333);
+  }
+};
+cases['the app dies in the middle of Finish: the session counts once and still reaches the cloud, also with a timer of an older version'] = async () => {
+  for (const [name, at] of [['before the queue', 'ns_pending'], ['before the timer goes', 'ns_active']]) for (const cloudTime of [false, true]) {
+    const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'); await settle(60); focus(a, id, 10); await settle(60); await new Promise((r) => setTimeout(r, 5));
+    a.run(`startFocus('${id}'); ACTIVE.accumMs = 33 * 60e3; save(LS.active, ACTIVE)`); const timer = A.store.get('ns_active'), queue = A.store.get('ns_pending'); A.online = false;
+    a.run('finishFocus()'); A.close(); A.store.set('ns_active', timer); if (at === 'ns_pending') A.store.set('ns_pending', queue);
+    if (cloudTime) A.store.set('ns_sessions', JSON.stringify(JSON.parse(A.store.get('ns_sessions')).map((s) => ({ ...s, started_at: s.started_at.replace('Z', '+00:00') }))));
+    const t = await reopen(A); t.run('if (ACTIVE) finishFocus()'); await settle(80); t.run('pull()'); await settle(60);
+    assert.strictEqual(mins(t), 43, name); assert.strictEqual(srv.study_sessions.size, 2, name); assert.strictEqual(t.run('ACTIVE'), null); assert.strictEqual(t.run('PENDING.length'), 0);
+  }
+};
 cases['random taps on three devices, one starting on v8: nothing is ever lost and all agree'] = async () => {
   for (let seed = Number(process.env.FROM || 1), end = seed + Number(process.env.SEEDS || 60); seed < end; seed++) {
     let r = seed * 7919; const rnd = (n) => { r = (r * 1103515245 + 12345) % 2147483648; return Math.floor((r / 2147483648) * n); };
