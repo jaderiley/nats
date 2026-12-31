@@ -8,7 +8,7 @@
 /* ── config (same Supabase project as Nats Lifts, own tables) ── */
 const SB_URL = 'https://vvwcoixzelxabsoopfgi.supabase.co';
 const SB_KEY = 'sb_publishable_medZIxUFr1VOZMti1HUybQ_u4aWIRfl';
-const LS = { state: 'ns_state', sessions: 'ns_sessions', pending: 'ns_pending', active: 'ns_active', synced: 'ns_last_sync', celebrated: 'ns_goal_day', failed: 'ns_failed', base: 'ns_base' };
+const LS = { state: 'ns_state', sessions: 'ns_sessions', pending: 'ns_pending', active: 'ns_active', synced: 'ns_last_sync', tries: 'ns_del_tries', celebrated: 'ns_goal_day', failed: 'ns_failed', base: 'ns_base' };
 
 /* ── tiny helpers ── */
 const $ = (sel) => document.querySelector(sel);
@@ -60,6 +60,8 @@ let ACTIVE = load(LS.active, null); // {subjectId, startedAt, accumMs, running, 
 let SYNC_STATE = navigator.onLine ? 'pending' : 'offline';
 
 function persistAll() { save(LS.state, STATE); save(LS.sessions, SESSIONS); save(LS.pending, PENDING); if (ACTIVE) save(LS.active, ACTIVE); else localStorage.removeItem(LS.active); }
+// storage is shared by every tab: read it again after a question or a wait, before writing the lists back
+function reread() { STATE = load(LS.state, null) || STATE; SESSIONS = load(LS.sessions, []); PENDING = load(LS.pending, []); FAILED = load(LS.failed, []); ACTIVE = load(LS.active, null); }
 // an op by what it is, not which object: another tab's save makes us load the queue anew.
 // A garden op has its own id, so a change made while the last one is being sent stays queued.
 const opKey = (op) => `${op.t}:${op.row ? op.row.id : op.id || ''}`;
@@ -89,7 +91,10 @@ function nextId(id) {
 }
 let UNDO = []; // taken out in the last seconds {row, until}, newest last; every message shows the button
 const undoMore = () => UNDO.forEach((u) => { u.until = Date.now() + 8000; });
+const DEL_TRIES = 3; // a cloud that keeps the row anyway: stop asking, the note keeps it hidden here
+const delTries = (id) => load(LS.tries, {})[id] || 0;
 function removeSession(id) {
+  reread();
   const row = SESSIONS.find((s) => s.id === id), subj = row && getSubject(row.subject_id);
   if (!subj) return;
   subj.removed = { ...subj.removed, [id]: new Date().toISOString() };
@@ -102,6 +107,7 @@ function removeSession(id) {
 }
 function undoRemove() {
   const last = UNDO.pop(); if (!last) return;
+  reread();
   const row = { ...last.row, id: nextId(last.row.id) }; undoMore(); // a new id: the old one stays removed everywhere
   if (!SESSIONS.some((s) => s.id === row.id)) { SESSIONS.push(row); PENDING.push({ t: 'session', row }); } // else the other device put it back already
   persistAll(); flush(); render();
@@ -428,13 +434,18 @@ async function flush() {
       const key = opKey(op);
       try {
         await pushOp(op);
+        reread();
       } catch (e) {
         if (!isPermanent(e)) throw e; // transient (offline, 5xx) — keep the queue, retry later
-        FAILED = FAILED.filter((f) => !f.op || opKey(f.op) !== key);
-        FAILED.push({ op, status: e.status, why: String(e.message || ''), at: new Date().toISOString() });
-        if (FAILED.length > 200) FAILED.splice(0, FAILED.length - 200);
-        save(LS.failed, FAILED);
+        reread();
+        if (op.t !== 'delsession') { // a refused delete loses nothing: no warning, the next read tries again
+          FAILED = FAILED.filter((f) => !f.op || opKey(f.op) !== key);
+          FAILED.push({ op, status: e.status, why: String(e.message || ''), at: new Date().toISOString() });
+          if (FAILED.length > 200) FAILED.splice(0, FAILED.length - 200);
+          save(LS.failed, FAILED);
+        }
       }
+      if (op.t === 'delsession') save(LS.tries, { ...load(LS.tries, {}), [op.id]: delTries(op.id) + 1 });
       // remove THIS op, not shift() — a rapid saveState() may have
       // replaced the state marker mid-push (same lost-update guard as lifts)
       PENDING = PENDING.filter((p) => opKey(p) !== key);
@@ -465,11 +476,14 @@ async function pull() {
     // the garden last: it is one read, so what is saved during the long one is in it
     const sesRows = await sbAll('study_sessions');
     const seen = localStorage.getItem(LS.base), stateRow = await readState();
+    reread();
     // a save got through while this was on its way: the answer may be older, the next read has it
     if (stateRow && localStorage.getItem(LS.base) === seen && foldState(stateRow) && !PENDING.some((p) => p.t === 'state')) PENDING.push(stateOp());
     const gone = removedIds(); dropQueued(gone);
     // taken out, but an old retry put it back in the cloud: take it out again
-    (sesRows || []).forEach((r) => { if (gone.has(r.id) && !PENDING.some((p) => p.t === 'delsession' && p.id === r.id)) PENDING.push({ t: 'delsession', id: r.id }); });
+    const there = new Set((sesRows || []).map((r) => r.id)), tries = load(LS.tries, {});
+    save(LS.tries, Object.fromEntries(Object.entries(tries).filter(([id]) => there.has(id)))); // gone after all: start counting anew
+    (sesRows || []).forEach((r) => { if (gone.has(r.id) && delTries(r.id) < DEL_TRIES && !PENDING.some((p) => p.t === 'delsession' && p.id === r.id)) PENDING.push({ t: 'delsession', id: r.id }); });
     const delIds = new Set([...gone, ...PENDING.filter((p) => p.t === 'delsession').map((p) => p.id)]);
     // not in the answer, but still ours: waiting, refused, or finished while the cloud was answering
     const pendingAddIds = new Set([...before, ...waiting(), ...SESSIONS.map((s) => s.id).filter((id) => !known.has(id))]);
@@ -627,6 +641,7 @@ function finishFocus(silent) {
 function discardFocus() {
   if (!ACTIVE) return;
   if (!confirm('Discard this session? Only logged time grows the tree.')) return;
+  reread(); if (!ACTIVE) { render(); return; } // finished in another tab meanwhile
   const backTo = ACTIVE.subjectId;
   ACTIVE = null; releaseWake(); hideDim(); persistAll();
   location.hash = `#subject/${backTo}`;
@@ -852,7 +867,7 @@ function saveSubjectEdit(id) {
 function archiveSubject(id) {
   const s = getSubject(id); if (!s) return;
   if (!confirm(`Remove ${s.name} from your garden? Its tree and history are kept, just tucked away.`)) return;
-  s.archived = true; saveState();
+  reread(); (getSubject(id) || s).archived = true; saveState();
   location.hash = '';
   toast(`${s.name} tucked away 🍂`);
 }
@@ -1019,7 +1034,7 @@ window.addEventListener('offline', () => setSync('offline'));
 // another tab changed something: take it over, or our next save would put the old list back
 window.addEventListener('storage', (e) => {
   if (e.key && !e.key.startsWith('ns_')) return;
-  STATE = load(LS.state, null) || STATE; SESSIONS = load(LS.sessions, []); PENDING = load(LS.pending, []); FAILED = load(LS.failed, []); ACTIVE = load(LS.active, null);
+  reread();
   updateSyncBar(); redraw();
 });
 

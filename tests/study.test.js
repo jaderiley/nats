@@ -263,6 +263,39 @@ cases['every Undo stays within reach: after a second removal, and after another 
   await settle(80); assert.strictEqual(srv.study_sessions.size, 3);
   a.run(`removeSession('${lastId(a)}')`); a.run("UNDO.forEach((u) => { u.until = 0; }); toast('Saved')"); assert.strictEqual(button(), undefined, 'over after its time');
 };
+// a database that says yes to a delete and does nothing, or refuses it
+const deaf = (srv, how) => {
+  const real = srv.handle, seen = [];
+  srv.handle = (m, u, h, b) => (m === 'DELETE' && how === 'ignored' ? [204, null] : real(m, u, h, b));
+  srv.hook = ({ method }) => { seen.push(method); return method === 'DELETE' && how === 'refused' ? { status: 403 } : {}; };
+  return seen;
+};
+cases['a cloud that ignores or refuses the delete: a few tries, it stays hidden here, no warning'] = async () => {
+  for (const how of ['ignored', 'refused']) {
+    const srv = server(), A = phone(srv, 'A'); let a = await open(A), id = plant(a, 'Maths'); await settle();
+    focus(a, id, 60); focus(a, id, 33); await settle(60); const seen = deaf(srv, how), dels = () => seen.filter((m) => m === 'DELETE').length;
+    a.run(`removeSession('${lastId(a)}')`); await settle(80);
+    for (let i = 0; i < 6; i++) { if (i === 1) { A.close(); a = await open(A); await settle(60); } a.run('pull()'); await settle(60); a.run('flush()'); await settle(60); }
+    assert.strictEqual(dels(), 3, how); assert.strictEqual(mins(a), 60); assert.strictEqual(a.run('PENDING.length + FAILED.length'), 0, how);
+    assert.strictEqual(a.run('syncWarning()'), ''); assert.strictEqual(a.run('syncState()'), 'ok');
+  }
+};
+cases['another tab saves a session while this one asks, reads or sends: it is kept'] = async () => {
+  for (const what of ['tuck away', 'discard', 'read', 'remove', 'undo']) {
+    const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'), two = plant(a, 'Art'); await settle();
+    focus(a, id, 5); await settle(60); const b = await open(A); await settle(60);
+    const add = () => b.run(`{ const row = { id: 'other', subject_id: '${id}', started_at: '', minutes: 20, distractions: 0, logged_at: todayISO() }; SESSIONS.push(row); PENDING.push({ t: 'session', row }); persistAll(); }`);
+    a.run('globalThis').__add = add; a.run('confirm = () => { __add(); return true; }'); A.offline();
+    if (what === 'tuck away') a.run(`archiveSubject('${two}')`);
+    if (what === 'discard') { a.run(`startFocus('${id}')`); b.deliver(); a.run('discardFocus()'); }
+    if (what === 'remove') { add(); a.run(`removeSession('${lastId(a)}')`); }
+    if (what === 'undo') { a.run(`removeSession('${lastId(a)}')`); b.deliver(); add(); a.run('undoRemove()'); }
+    A.online = true;
+    if (what === 'read') { let go; const gate = new Promise((r) => { go = r; }); srv.hook = ({ method }) => (method === 'GET' ? { after: gate } : {}); a.run('pull()'); await settle(); add(); srv.hook = null; go(); await settle(60); }
+    assert(JSON.parse(A.store.get('ns_sessions')).some((s) => s.id === 'other'), what + ': on the phone');
+    a.run('flush()'); await settle(80); assert(srv.study_sessions.has('other'), what + ': in the cloud');
+  }
+};
 cases['removed while a slow read is answering, or after the cloud refused it: gone for good'] = async () => {
   const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'); await settle();
   focus(a, id, 60); focus(a, id, 33); const wrong = lastId(a); await settle(60);
