@@ -176,6 +176,95 @@ cases['a timer already running at the update is noted from then on'] = async () 
   assert(Date.now() - JSON.parse(A.store.get('ns_active')).seenAt < 5e3);
 };
 
+// ── a wrong session taken out ──
+const mins = (t) => t.run('allTimeMin()');
+const lastId = (t) => t.run('SESSIONS[SESSIONS.length - 1].id');
+cases['a removed session is gone from the garden, the totals and the cloud, on every device'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  focus(a, id, 60); focus(a, id, 33); await settle(60); const b = await open(B); assert.strictEqual(mins(b), 93);
+  a.run(`removeSession('${lastId(a)}')`); await settle(60); b.run('pull()'); await settle(60);
+  for (const t of [a, b]) { assert.strictEqual(mins(t), 60); assert.strictEqual(t.run(`totalMin('${id}')`), 60); assert.strictEqual(t.run('todayMin()'), 60); assert.strictEqual(t.run('PENDING.length'), 0); }
+  assert.strictEqual(srv.study_sessions.size, 1);
+  assert.strictEqual(JSON.parse(B.store.get('ns_sessions')).length, 1, 'the hub reads this');
+};
+cases['a removed session does not come back from a device that never heard its save arrived'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  srv.hook = ({ phone: p, method, url }) => (p === 'A' && method === 'POST' && url.includes('study_sessions') ? { lose: true } : {});
+  focus(a, id, 33); const wrong = lastId(a); await settle(60); A.offline(); srv.hook = null;
+  const b = await open(B); b.run(`removeSession('${wrong}')`); await settle(60);
+  assert.strictEqual(srv.study_sessions.size, 0);
+  A.reconnect(); await settle(60); await reopen(A); const b2 = await reopen(B), a2 = await reopen(A);
+  assert.strictEqual(srv.study_sessions.size, 0); assert.strictEqual(mins(a2), 0); assert.strictEqual(mins(b2), 0);
+  for (const t of [a2, b2]) assert.strictEqual(t.run('PENDING.length'), 0);
+};
+cases['the only session removed: another phone does not take the empty cloud for a fault and put it back'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  focus(a, id, 33); await settle(60); const b = await open(B);
+  a.run(`removeSession('${lastId(a)}')`); await settle(60); b.run('pull()'); await settle(); b.run('flush()'); await settle(60);
+  assert.strictEqual(srv.study_sessions.size, 0); assert.strictEqual(mins(b), 0);
+};
+cases['removed offline, while the other device adds one and renames the tree: all of it is kept'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  focus(a, id, 60); focus(a, id, 33); const wrong = lastId(a); await settle(60); const b = await open(B);
+  A.offline(); B.offline(); a.run(`removeSession('${wrong}')`);
+  focus(b, id, 10); b.run(`$('#edit-name').value = 'Maths P2'; saveSubjectEdit('${id}')`); await settle();
+  await reopen(B); await reopen(A); const b2 = await reopen(B), a2 = await reopen(A);
+  for (const t of [a2, b2]) { assert.strictEqual(mins(t), 70); assert.deepStrictEqual(garden(t), ['Maths P2']); assert.strictEqual(t.run('PENDING.length'), 0); }
+  assert.strictEqual(srv.study_sessions.size, 2);
+};
+cases['two sessions removed on two devices offline: both stay removed'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  focus(a, id, 60); const one = lastId(a); focus(a, id, 33); const two = lastId(a); focus(a, id, 5); await settle(60); const b = await open(B);
+  A.offline(); B.offline(); a.run(`removeSession('${one}')`); b.run(`removeSession('${two}')`);
+  await reopen(A); await reopen(B); const a2 = await reopen(A), b2 = await reopen(B);
+  for (const t of [a2, b2]) { assert.strictEqual(mins(t), 5); assert.strictEqual(t.run(`Object.keys(getSubject('${id}').removed).length`), 2); }
+};
+cases['Undo puts the session back everywhere, once, offline or not, however often it is tapped'] = async () => {
+  for (const off of [false, true]) {
+    const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = await open(A), id = plant(a, 'Maths'); await settle();
+    focus(a, id, 33); await settle(60); const b = await open(B), was = j(a.run('SESSIONS[0]'));
+    if (off) A.offline();
+    a.run(`removeSession('${was.id}')`); if (!off) await settle(60); a.run('undoRemove(); undoRemove()'); await settle(60);
+    if (off) { A.reconnect(); await settle(60); } b.run('pull()'); await settle(60);
+    for (const t of [a, b]) { const s = j(t.run('SESSIONS')); assert.strictEqual(s.length, 1); assert.deepStrictEqual({ ...s[0], id: 0 }, { ...was, id: 0 }); }
+    assert.strictEqual(srv.study_sessions.size, 1); assert.strictEqual(a.run('PENDING.length'), 0);
+  }
+};
+cases['removed while a slow read is answering, or after the cloud refused it: gone for good'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  focus(a, id, 60); focus(a, id, 33); const wrong = lastId(a); await settle(60);
+  let go; const gate = new Promise((r) => { go = r; });
+  srv.hook = ({ method, url }) => (method === 'GET' && url.includes('study_sessions') ? { after: gate } : {});
+  a.run('pull()'); await settle(); a.run(`removeSession('${wrong}')`); await settle(60); go(); srv.hook = null; await settle(60);
+  assert.strictEqual(mins(a), 60);
+  srv.hook = ({ method, url }) => (method === 'POST' && url.includes('study_sessions') ? { status: 400 } : {});
+  focus(a, id, 7); await settle(60); a.run(`removeSession('${lastId(a)}')`); srv.hook = null; a.run('retrySync()'); await settle(80);
+  assert.strictEqual(mins(a), 60); assert.strictEqual(srv.study_sessions.size, 1); assert.strictEqual(a.run('syncState()'), 'ok');
+};
+// v7, the version live before this one: it must not lose anything, and the two must not keep rewriting each other
+const V7 = require('child_process').execSync('git show f2bf014:study/app.js', { cwd: path.join(__dirname, '..'), maxBuffer: 1e7 }).toString();
+cases['a phone still on the version before (v7) keeps the removal, and the two settle'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  focus(a, id, 60); focus(a, id, 33); await settle(60);
+  const old = B.open(V7); await settle(60); old.run('leafBurst = () => {}');
+  a.run(`removeSession('${lastId(a)}')`); await settle(60);
+  const round = async () => { for (const t of [old, a]) { t.run('pull()'); await settle(); t.run('flush()'); await settle(60); } };
+  await round(); assert.strictEqual(mins(old), 60);
+  old.run(`$('#edit-name').value = 'Maths P2'; saveSubjectEdit('${id}'); goalAdj(30)`); focus(old, id, 10); await settle(60); await round();
+  for (const t of [old, a]) { assert.strictEqual(mins(t), 70); assert.deepStrictEqual(garden(t), ['Maths P2']); assert.strictEqual(t.run('STATE.goalMin'), 570); }
+  assert.strictEqual(a.run(`Object.keys(getSubject('${id}').removed).length`), 1);
+  const n = srv.writes.length; await round(); await round(); assert.strictEqual(srv.writes.length, n, 'no more writes');
+};
+cases['every session can be reached to remove it, not only the newest six'] = async () => {
+  const A = phone(server(), 'A'), a = await open(A), id = plant(a, 'Maths'); for (let i = 1; i < 10; i++) focus(a, id, i);
+  const n = () => (a.run(`viewSubject('${id}')`).match(/removeSession\(/g) || []).length;
+  assert.strictEqual(n(), 6); a.run(`showAllSess('${id}')`); assert.strictEqual(n(), 9);
+};
+cases['a date of another year says so'] = async () => {
+  const a = await open(phone(server(), 'A')), y = new Date().getFullYear();
+  assert.strictEqual(a.run(`fmtDate('${y}-01-05')`), '5 Jan'); assert.strictEqual(a.run(`fmtDate('${y - 1}-12-31')`), `31 Dec ${y - 1}`);
+};
+
 /* run */
 (async () => {
   let bad = 0;

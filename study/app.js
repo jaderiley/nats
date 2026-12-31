@@ -16,7 +16,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now() + '-' + Math.random().toString(36).slice(2));
 const todayISO = (d = new Date()) => { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const fmtDate = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number); return `${d} ${MONTHS[m - 1]}`; };
+const fmtDate = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number); return `${d} ${MONTHS[m - 1]}${y === new Date().getFullYear() ? '' : ' ' + y}`; };
 function fmtDur(min) {
   min = Math.round(min);
   const h = Math.floor(min / 60), m = min % 60;
@@ -69,6 +69,37 @@ function saveState() {
   PENDING = PENDING.filter((p) => p.t !== 'state').concat([stateOp()]);
   persistAll(); flush();
 }
+
+/* ── take out a wrong session ──
+   Its id stays noted on the subject {id: when}, so no device puts it back. On the subject,
+   because the version before this one keeps what it doesn't know there, and nowhere else. */
+const removedIds = () => new Set(STATE.subjects.flatMap((s) => Object.keys(s.removed || {})));
+function dropQueued(gone) {
+  const isIt = (p) => p && p.t === 'session' && gone.has(p.row.id);
+  PENDING = PENDING.filter((p) => !isIt(p));
+  if (FAILED.some((f) => isIt(f.op))) { FAILED = FAILED.filter((f) => !isIt(f.op)); save(LS.failed, FAILED); }
+}
+let REMOVED = null; // the last one taken out, for Undo
+function removeSession(id) {
+  const row = SESSIONS.find((s) => s.id === id), subj = row && getSubject(row.subject_id);
+  if (!subj) return;
+  subj.removed = { ...subj.removed, [id]: new Date().toISOString() };
+  SESSIONS = SESSIONS.filter((s) => s.id !== id); dropQueued(new Set([id]));
+  REMOVED = row;
+  saveState(); // the note goes up first, then the delete
+  PENDING.push({ t: 'delsession', id }); save(LS.pending, PENDING);
+  render();
+  toast(`Removed ${fmtDur(row.minutes)} 🍂`, 'undoRemove()');
+}
+function undoRemove() {
+  if (!REMOVED) return;
+  const row = { ...REMOVED, id: uuid() }; REMOVED = null; // a new id: the old one stays removed everywhere
+  SESSIONS.push(row); PENDING.push({ t: 'session', row });
+  persistAll(); flush(); render();
+  toast(`+${fmtDur(row.minutes)} is back 🌿`);
+}
+let allSessOf = null; // the subject whose whole list is open
+function showAllSess(id) { allSessOf = id; render(); }
 
 /* ── data accessors ── */
 const subjects = () => STATE.subjects.filter((s) => !s.archived);
@@ -334,6 +365,7 @@ function mergeState(base, mine, theirs, mineNewer) {
       if (!m || !t) return m || t;
       const s = { ...t, name: pick((find(base, id) || {}).name, m.name, t.name) };
       if (m.archived) s.archived = true;
+      if (m.removed) s.removed = { ...t.removed, ...m.removed };
       return s;
     }) };
 }
@@ -426,7 +458,10 @@ async function pull() {
     const seen = localStorage.getItem(LS.base), stateRow = await readState();
     // a save got through while this was on its way: the answer may be older, the next read has it
     if (stateRow && localStorage.getItem(LS.base) === seen && foldState(stateRow) && !PENDING.some((p) => p.t === 'state')) PENDING.push(stateOp());
-    const delIds = new Set(PENDING.filter((p) => p.t === 'delsession').map((p) => p.id));
+    const gone = removedIds(); dropQueued(gone);
+    // taken out, but an old retry put it back in the cloud: take it out again
+    (sesRows || []).forEach((r) => { if (gone.has(r.id) && !PENDING.some((p) => p.t === 'delsession' && p.id === r.id)) PENDING.push({ t: 'delsession', id: r.id }); });
+    const delIds = new Set([...gone, ...PENDING.filter((p) => p.t === 'delsession').map((p) => p.id)]);
     // not in the answer, but still ours: waiting, refused, or finished while the cloud was answering
     const pendingAddIds = new Set([...before, ...waiting(), ...SESSIONS.map((s) => s.id).filter((id) => !known.has(id))]);
     const rows = sesRows || [];
@@ -481,9 +516,10 @@ function updateSyncBar() {
 
 /* ── toast & leaf burst ── */
 let toastTimer = null;
-function toast(msg) {
+function toast(msg, undo) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
+  if (undo) t.innerHTML = `${esc(msg)}<button onclick="${undo}">Undo</button>`;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, undo ? 8000 : 2600);
 }
 function leafBurst(big) {
   const cv = $('#leaves'); const ctx = cv.getContext('2d');
@@ -773,11 +809,13 @@ function viewSubject(id) {
       <div class="stat-box"><b>${fmtDur(bestDayMin(id))}</b><span>best day</span></div>
     </div>
     ${sess.length ? `<div class="section-title">Recent sessions</div>
-      <div class="sess-list">${sess.slice(0, 6).map((x) => `<div class="sess-row">
+      <div class="sess-list">${sess.slice(0, allSessOf === id ? sess.length : 6).map((x) => `<div class="sess-row">
         <span class="s-date">${fmtDate(x.logged_at)}</span>
         <span class="s-min">+${fmtDur(x.minutes)}</span>
         ${x.distractions ? `<span class="s-slips">🍂 ${x.distractions} slip${x.distractions === 1 ? '' : 's'}</span>` : ''}
-      </div>`).join('')}</div>` : ''}`;
+        <button class="s-del" onclick="removeSession('${x.id}')" aria-label="Remove the session of ${fmtDate(x.logged_at)}, ${fmtDur(x.minutes)}">✕</button>
+      </div>`).join('')}</div>` : ''}
+    ${sess.length > 6 && allSessOf !== id ? `<button class="btn-ghost all-sess" onclick="showAllSess('${id}')">Show all ${sess.length} sessions</button>` : ''}`;
 }
 
 function viewEditSub(id) {
