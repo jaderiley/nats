@@ -7,7 +7,7 @@
 /* ── config ── */
 const SB_URL = 'https://vvwcoixzelxabsoopfgi.supabase.co';
 const SB_KEY = 'sb_publishable_medZIxUFr1VOZMti1HUybQ_u4aWIRfl';
-const LS = { plan: 'nl_plan', logs: 'nl_logs', sessions: 'nl_sessions', pending: 'nl_pending', active: 'nl_active', synced: 'nl_last_sync', failed: 'nl_failed', base: 'nl_plan_base', deleted: 'nl_deleted', conflicts: 'nl_conflicts', device: 'nl_device', ticks: 'nl_ticks', drafts: 'nl_drafts' };
+const LS = { plan: 'nl_plan', logs: 'nl_logs', sessions: 'nl_sessions', pending: 'nl_pending', active: 'nl_active', synced: 'nl_last_sync', failed: 'nl_failed', base: 'nl_plan_base', deleted: 'nl_deleted', conflicts: 'nl_conflicts', device: 'nl_device', ticks: 'nl_ticks', drafts: 'nl_drafts', own: 'nl_own' };
 
 /* ── default plan (Monday is Nats' real list; Tue–Fri are sensible
       starters — everything is editable in the app) ── */
@@ -442,6 +442,7 @@ function saveWorkout(a, at) {
     if (!a.done.length) return first;
   }
   const done = old && !(ticks && a.sid === old.id) ? [...new Set([...(ticks || []), ...a.done])] : a.done;
+  const mine = !old || isOwn(old);
   let row;
   if (old) {
     row = { ...old, exercises_done: ticks ? done.length : Math.max(old.exercises_done || 0, done.length),
@@ -452,10 +453,37 @@ function saveWorkout(a, at) {
     FAILED = FAILED.filter((f) => !isIt(f.op));
     persistRows(); flush();
   } else row = addSession(a.dayId, done.length, at);
+  const own = load(LS.own, {}), was = own[row.id] || []; delete own[row.id];
+  save(LS.own, Object.fromEntries(Object.entries(own).slice(-9).concat(mine ? [[row.id, was.concat([stampOf(row)]).slice(-9)]] : [])));
   if (row.exercises_done === done.length) save(LS.ticks, Object.fromEntries(Object.entries(load(LS.ticks, {})).filter(([id]) => id !== row.id).slice(-9).concat([[row.id, done]])));
   return row;
 }
 function deleteSession(id) { remove(id, 'delsession'); }
+/* Every tick taken off again: the workout goes, but only while it is one this phone alone wrote.
+   LS.own = how it looked each time we saved it {id: [[time, number]]}. The cloud deletes it only if it
+   still looks like that, and it gets no tombstone: what another device adds, now or later, stays. */
+const stampOf = (s) => [ts(s.completed_at), s.exercises_done];
+const isIn = (list, s) => (list || []).some((x) => same(x, stampOf(s)));
+const isOwn = (s) => isIn(load(LS.own, {})[s.id], s);
+function takeBack(row) {
+  const isIt = (p) => p && p.t === 'session' && p.row.id === row.id;
+  PENDING = PENDING.filter((p) => !isIt(p)).concat([{ t: 'takeback', id: row.id, own: load(LS.own, {})[row.id] }]);
+  FAILED = FAILED.filter((f) => !isIt(f.op));
+  SESSIONS = SESSIONS.filter((s) => s.id !== row.id);
+  persistRows(); flush();
+}
+// what the cloud shows now: gone = done; as we left it = hide it, the delete still has to go; added to = it stays
+function checkTakeBacks(sesRows) {
+  const hide = new Set();
+  PENDING = PENDING.filter((p) => {
+    if (p.t !== 'takeback') return true;
+    const r = (sesRows || []).find((x) => x.id === p.id);
+    if (r && isIn(p.own, r)) { hide.add(p.id); return true; }
+    if (r) toast('That workout stays: it was added to on another device 💗');
+    return !r && !p.sent;
+  });
+  return hide;
+}
 
 /* ── sync engine (Supabase PostgREST, no SDK) ── */
 /* Device key (2026-10-10). The publishable key above is public, so on its own it
@@ -515,6 +543,7 @@ function pushOp(op) {
   if (op.t === 'dellog') return sb(`logs?id=eq.${op.id}`, { method: 'DELETE' });
   if (op.t === 'session') return sb('sessions', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
   if (op.t === 'delsession') return sb(`sessions?id=eq.${op.id}`, { method: 'DELETE' });
+  if (op.t === 'takeback') return Promise.all(op.own.map(([at, n]) => sb(`sessions?id=eq.${op.id}&completed_at=eq.${encodeURIComponent(new Date(at).toISOString())}&exercises_done=eq.${n}`, { method: 'DELETE' })));
   return Promise.resolve();
 }
 
@@ -595,7 +624,8 @@ function reconcile(row, logRows, sesRows) {
   PENDING = PENDING.filter((p) => !(isAdd(p) && DELETED[p.row.id]));
   FAILED = FAILED.filter((f) => !(f.op && f.op.row && DELETED[f.op.row.id]));
   LOGS = mergeRows(LOGS, logRows, 'log');
-  SESSIONS = mergeRows(SESSIONS, sesRows, 'session');
+  const hide = checkTakeBacks(sesRows);
+  SESSIONS = mergeRows(SESSIONS, sesRows, 'session').filter((s) => !hide.has(s.id));
   persistRows();
 }
 
@@ -674,6 +704,8 @@ async function syncRound() {
       if (!isPermanent(e)) throw e; // transient (offline, 5xx) — keep the queue, retry later
       reloadRows(); quarantine(op, e);
     }
+    // sent, but was it still ours by then? The next read tells
+    if (op.t === 'takeback' && !FAILED.some((f) => f.op && opKey(f.op) === key)) { PENDING = PENDING.map((p) => (opKey(p) === key ? { ...p, sent: true } : p)); save(LS.pending, PENDING); continue; }
     // the same workout with more ticks may have been queued meanwhile: that one still has to go
     PENDING = PENDING.filter((p) => opKey(p) !== key || canon(p) !== canon(op));
     save(LS.pending, PENDING);
@@ -1063,10 +1095,12 @@ function finishSession() {
   if (!ACTIVE) { location.hash = ''; return; }
   if (!ACTIVE.done.length) { // nothing ticked is no workout; what she typed or logged stays
     reloadRows();
-    const again = SESSIONS.some((s) => s.id === ACTIVE.sid); // a finished one, with every tick taken off
-    if (!confirm(again ? 'Nothing is ticked any more. Remove this workout?\n(your weight history stays saved)'
+    const again = SESSIONS.find((s) => s.id === ACTIVE.sid); // a finished one, with every tick taken off
+    const ours = again && isOwn(again);
+    if (!confirm(ours ? 'Nothing is ticked any more. Remove this workout?\n(your weight history stays saved)'
+      : again ? 'Nothing is ticked here now. This workout may also count exercises from another device, so it stays as it is.\nLeave?'
       : 'Nothing is ticked yet, so this won\'t count as a workout.\nLeave anyway?')) return;
-    if (again) { deleteSession(ACTIVE.sid); toast('Workout removed'); }
+    if (ours) { toast('Workout removed'); takeBack(again); }
     ACTIVE = null; localStorage.removeItem(LS.active);
     location.hash = '';
     return;
