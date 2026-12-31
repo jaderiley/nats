@@ -1,6 +1,7 @@
 /* Nats Lifts service worker — offline shell cache.
    Bump VERSION whenever app files change so phones pick up the update. */
-const VERSION = 'v16'; // v16: no workout lost or doubled, right day after midnight, opens on a bad signal, more than 1000 lifts
+const VERSION = 'v17'; // v17: a half-typed weight stays, nothing ticked is no workout, bigger template cross, darker grey, year on old dates
+// prev // v16: no workout lost or doubled, right day after midnight, opens on a bad signal, more than 1000 lifts
 // prev // v15: a weight typed on one exercise survives logging or ticking another
 // prev // v14: an update clears only this app's own old offline copy
 // prev // v13: sync reads before it writes; edits from two phones or tabs merge, deletes stay deleted

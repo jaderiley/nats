@@ -5,7 +5,7 @@
   --bg: #FFF7F5;
   --card: #FFFFFF;
   --ink: #3D2C35;
-  --muted: #A08894;
+  --muted: #765E6A;
   --line: #F6E4E9;
   --pink: #ED5C86;
   --coral: #FF8E6E;
@@ -32,6 +32,7 @@ body {
 
 button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
 input, select { font: inherit; color: inherit; }
+::placeholder { color: var(--muted); opacity: 1; }
 #app { overflow-wrap: anywhere; } /* a long word never makes the page wider than the phone */
 a { color: var(--pink); text-decoration: none; }
 
@@ -219,7 +220,7 @@ a { color: var(--pink); text-decoration: none; }
   display: grid; place-items: center; font-size: 16px; color: transparent; flex: none;
   transition: all 0.18s;
 }
-.ex-row.done-ex { opacity: 0.55; }
+.ex-row.done-ex { opacity: 0.8; }
 .ex-row.done-ex .check { background: var(--grad); border-color: transparent; color: #fff; }
 .finish-btn {
   display: block; width: 100%; padding: 16px; border-radius: 18px; background: var(--ink);
@@ -295,7 +296,7 @@ a { color: var(--pink); text-decoration: none; }
 .hist-row .w { font-weight: 800; flex: 1; }
 .hist-row .w small { font-weight: 600; color: var(--muted); font-size: 12.5px; }
 .hist-row .pr-star { flex: none; }
-.hist-row .del { color: #D8BFC9; font-size: 15px; padding: 6px; flex: none; }
+.hist-row .del { color: var(--muted); font-size: 15px; width: 44px; height: 44px; margin: -11px -12px -11px 0; flex: none; }
 .empty { text-align: center; color: var(--muted); font-size: 14px; padding: 22px 10px; font-weight: 500; line-height: 1.5; }
 
 /* ── edit mode ── */
@@ -353,11 +354,11 @@ a { color: var(--pink); text-decoration: none; }
 .mini-btn.kind.on { background: #FFF1EA; border-color: var(--coral); }
 
 /* ── template swap + library ── */
-.tmpl-wrap { position: relative; display: inline-flex; }
-.tmpl-x {
-  position: absolute; top: -7px; right: -5px; width: 20px; height: 20px; border-radius: 50%;
-  background: #E05B5B; color: #fff; font-size: 11px; font-weight: 800; display: grid; place-items: center;
-  box-shadow: 0 2px 6px rgba(0,0,0,0.18);
+.tmpl-wrap { display: inline-flex; background: var(--grad-soft); border-radius: 999px; }
+.tmpl-x { width: 44px; height: 44px; display: grid; place-items: center; flex: none; } /* the whole end of the pill is the button, the dot is what you see */
+.tmpl-x i {
+  width: 20px; height: 20px; border-radius: 50%; background: #C94444; color: #fff;
+  font-size: 11px; font-weight: 800; font-style: normal; display: grid; place-items: center;
 }
 .save-tmpl-btn {
   display: block; width: 100%; margin-top: 13px; padding: 12px; border-radius: 14px;
@@ -371,9 +372,9 @@ a { color: var(--pink); text-decoration: none; }
 .restore-tmpl-btn:active { color: var(--pink); }
 
 .hint-line { font-size: 12.5px; font-weight: 500; color: var(--muted); margin: -6px 0 12px; line-height: 1.4; }
-.tmpl-row { display: flex; flex-wrap: wrap; gap: 13px 11px; padding-top: 7px; }
+.tmpl-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .tmpl-chip {
-  padding: 10px 15px; border-radius: 999px; background: var(--grad-soft); color: #8A5A6C;
+  padding: 0 0 0 15px; min-height: 44px; border-radius: 999px 0 0 999px; color: #8A5A6C;
   font-weight: 700; font-size: 14px; line-height: 1;
 }
 .tmpl-chip:active { background: var(--pink); color: #fff; }

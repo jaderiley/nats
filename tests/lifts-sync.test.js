@@ -149,6 +149,52 @@ cases['use: the back button after Finish starts no second workout'] = async () =
   assert(!A.store.has('nl_active'), 'no workout in progress');
   assert.strictEqual(t.run('location.hash'), '#day/thu');
 };
+cases['use: Finish with nothing ticked asks, and never counts as a workout'] = async () => {
+  const A = phone(server(), 'A'), t = A.open(); await settle();
+  t.run("confetti = () => {}; asked = 0; startSession('thu'); confirm = () => { asked++; return false; }; finishSession()");
+  assert.strictEqual(t.run('asked'), 1); assert(A.store.has('nl_active'), 'still busy'); assert.strictEqual(t.run('location.hash'), '#session/thu');
+  t.run('confirm = () => true; finishSession()');
+  assert(!A.store.has('nl_active')); assert.strictEqual(t.run('SESSIONS.length'), 0); assert.strictEqual(t.run('location.hash'), '');
+  t.run('confirm = () => { throw new Error("no question when something is ticked"); }'); tick(t, 'thu', 1); t.run('finishSession()');
+  assert.deepStrictEqual(workouts(t), [['thu', 1]]);
+};
+cases['use: a finished workout opened again with every tick taken off: asks, then it is removed everywhere'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), t = A.open(); await settle();
+  tick(t, 'mon', 1); t.run('finishSession()'); await settle(60);
+  t.run("startSession('mon'); toggleDone(getDay('mon').exercises[0].id); confirm = () => false; finishSession()"); await settle(60);
+  assert.deepStrictEqual(workouts(t), [['mon', 1]], 'said no: unchanged');
+  t.run('confirm = () => true; finishSession()'); await settle(80);
+  assert.strictEqual(t.run('SESSIONS.length'), 0); assert.strictEqual(srv.sessions.size, 0);
+};
+cases['use: nothing ticked here never touches the workout another device did today'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), t = A.open(); await settle();
+  tick(t, 'mon', 3); t.run('finishSession()'); await settle(60); const before = j([...srv.sessions.values()]);
+  const b = B.open(); await settle(60); b.run("confetti = () => {}; startSession('mon'); finishSession()"); await settle(60);
+  assert.deepStrictEqual(j([...srv.sessions.values()]), before);
+};
+cases['use: a weight typed but not logged is there again after the app was closed, until it is logged'] = async () => {
+  const A = phone(server(), 'A'); let t = A.open(); await settle();
+  const type = (key, value, kind = 'text') => t.run(`keepDraft({ value: '${value}', type: '${kind}', dataset: { draft: '${key}' } })`);
+  const again = async () => { A.close(); t = A.open(); await settle(); t.run('confetti = () => {}; CSS = { escape: (s) => s }'); };
+  t.run("startSession('mon')"); type('q:leg-press', '42,5'); await again();
+  const row = () => t.run("lastRenderKey = null; location.hash = '#session/mon'; render(); $('#app').innerHTML").match(/<div class="quicklog" id="ql-leg-press"[^>]*>[\s\S]*?<\/div>/)[0];
+  assert(row().includes('value="42,5"'), 'value'); assert(row().includes('display:flex'), 'open, so it is seen');
+  t.run('finishSession()'); t.run("startSession('mon')"); assert(row().includes('value="42,5"'), 'also after Finish');
+  t.run("$('#qlw-leg-press').value = '42,5'; quickLog('leg-press')"); assert(row().includes('value="42.5"')); assert(row().includes('display:none'));
+  // the page of one exercise: the date she picked stays with the weight
+  type('w:leg-press', '50'); type('d:leg-press', '2026-01-02', 'date'); await again();
+  const page = t.run("viewExercise('mon', 'leg-press')"); assert(page.includes('value="50"')); assert(page.includes('value="2026-01-02"'));
+  type('w:leg-press', ''); assert(!t.run("viewExercise('mon', 'leg-press')").includes('value="2026-01-02"'), 'a date alone does not stay behind');
+  type('w:leg-press', '"><b>'); assert(!t.run("viewExercise('mon', 'leg-press')").includes('"><b>'));
+  t.run("$('#lw').value = '51'; $('#ld').value = ''; fullLog('mon', 'leg-press')"); assert.strictEqual(A.store.get('nl_drafts'), '{}');
+  // a day later it is no longer what she was typing
+  type('w:leg-press', '60'); const d = JSON.parse(A.store.get('nl_drafts')); d['w:leg-press'].at -= 25 * 3600e3; A.store.set('nl_drafts', JSON.stringify(d));
+  assert(!t.run("viewExercise('mon', 'leg-press')").includes('value="60"'));
+};
+cases['use: a date of another year says so'] = async () => {
+  const t = phone(server(), 'A').open(), y = new Date().getFullYear(); await settle();
+  assert.strictEqual(t.run(`fmtDate('${y}-01-05')`), '5 Jan'); assert.strictEqual(t.run(`fmtDate('${y - 1}-12-31')`), `31 Dec ${y - 1}`);
+};
 cases['use: more than 1000 lifts all reach the phone'] = async () => {
   const srv = server();
   for (let i = 0; i < 2300; i++) srv.logs.set('r' + i, { id: 'r' + i, exercise_id: 'leg-press', logged_at: '2026-12-01', weight: 20, note: null, created_at: '' });
