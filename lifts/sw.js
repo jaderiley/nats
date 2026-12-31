@@ -23,13 +23,16 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return; // Supabase + fonts go straight to network
   // network-first so app updates land quickly; cache is the offline fallback
-  e.respondWith(
-    fetch(e.request)
-      .then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(e.request, copy));
-        return res;
-      })
-      .catch(() => caches.match(e.request, { ignoreSearch: true }).then((m) => m || caches.match('./index.html')))
-  );
+  // The phone's own copy also steps in when the web host answers with an error page, and
+  // when a weak signal gives no answer in 2.5 s; the new version then waits for next time.
+  const kept = () => caches.match(e.request, { ignoreSearch: true });
+  const net = fetch(e.request).then(async (res) => {
+    if (!res.ok) return (await kept()) || res;
+    const copy = res.clone();
+    caches.open(CACHE).then((c) => c.put(e.request, copy));
+    return res;
+  }).catch(() => kept().then((m) => m || caches.match('./index.html')));
+  const slow = new Promise((use) => setTimeout(() => kept().then((m) => m && use(m)), 2500));
+  e.waitUntil(net);
+  e.respondWith(Promise.race([net, slow]));
 });
