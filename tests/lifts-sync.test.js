@@ -61,7 +61,7 @@ function phone(srv, name, opts = {}) {
         setItem: (k, v) => { if (tab.dead) return; store.set(k, String(v)); d.tabs.filter((t) => t !== tab && !t.dead).forEach((t) => t.pendingEvents.push(k)); },
         removeItem: (k) => { if (tab.dead) return; store.delete(k); },
       },
-      location: { hash: '', origin: 'http://x' },
+      location: { hash: '', origin: 'http://x', replace(h) { this.hash = h; } },
       document: { querySelector: (q) => (tab.el[q] ||= el()), querySelectorAll: () => [], getElementById: (q) => (tab.el['#' + q] ||= el()), addEventListener: (t, f) => (listeners[t] ||= []).push(f), visibilityState: 'visible', activeElement: null },
       addEventListener: (t, f) => (listeners[t] ||= []).push(f),
       confirm: () => true, prompt: () => 'T', scrollTo() {},
@@ -136,6 +136,13 @@ cases['use: ticked, never finished, opened the next day: the workout counts for 
   assert(Math.abs(Date.parse(u.run('SESSIONS[0].completed_at')) - (Date.now() - past)) < 60e3, 'time it was done');
   assert(!A.store.has('nl_active')); A.close(); A.open(); await settle();
   assert.strictEqual(A.tabs[0].run('SESSIONS.length'), 1, 'counted once');
+};
+cases['use: the back button after Finish starts no second workout'] = async () => {
+  const A = phone(server(), 'A'), t = A.open(); await settle();
+  tick(t, 'thu', 1); t.run('finishSession()');
+  t.run("location.hash = '#session/thu'; render()");
+  assert(!A.store.has('nl_active'), 'no workout in progress');
+  assert.strictEqual(t.run('location.hash'), '#day/thu');
 };
 cases['use: Start again on the same day carries on; starting another day keeps the first'] = async () => {
   const A = phone(server(), 'A'), t = A.open(); await settle();

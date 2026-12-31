@@ -888,7 +888,8 @@ function startSession(dayId) {
 }
 function viewSession(dayId) {
   const d = getDay(dayId); if (!d) { location.hash = ''; return ''; }
-  if (!ACTIVE || ACTIVE.dayId !== dayId) { ACTIVE = { dayId, startedAt: Date.now(), done: [] }; save(LS.active, ACTIVE); }
+  // the phone's back button after Finish lands here: only the Start button starts a workout
+  if (!ACTIVE || ACTIVE.dayId !== dayId) { location.replace(`#day/${dayId}`); return ''; }
   const doneSet = new Set(ACTIVE.done);
   const rows = d.exercises.map((e, i) => {
     const isDone = doneSet.has(e.id);
