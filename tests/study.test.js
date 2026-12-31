@@ -49,6 +49,24 @@ cases['a change made while a save is in the air is not lost, and nothing is sent
   assert.strictEqual(srv.writes.length, n);
 };
 
+cases['a session the cloud refused stays in the garden'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  focus(a, id, 20); await settle();
+  srv.hook = ({ method, url }) => (method === 'POST' && url.includes('study_sessions') ? { status: 400 } : {});
+  focus(a, id, 33); await settle(); a.run('pull()'); await settle();
+  assert.strictEqual(a.run('allTimeMin()'), 53);
+  srv.hook = null; a.run('retrySync()'); await settle(60);
+  assert.strictEqual(srv.study_sessions.size, 2);
+};
+cases['Finish while a slow read is still answering: the session stays'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  focus(a, id, 20); await settle();
+  let go; const gate = new Promise((r) => { go = r; });
+  srv.hook = ({ method, url }) => (method === 'GET' && url.includes('study_sessions') ? { after: gate } : {});
+  a.run('pull()'); await settle(); focus(a, id, 33); await settle(); go(); await settle();
+  assert.strictEqual(srv.study_sessions.size, 2); assert.strictEqual(a.run('allTimeMin()'), 53);
+};
+
 /* run */
 (async () => {
   let bad = 0;

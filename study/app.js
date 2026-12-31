@@ -410,13 +410,16 @@ async function retrySync() {
 
 async function pull() {
   try {
+    const known = new Set(SESSIONS.map((s) => s.id)), waiting = () => PENDING.concat(FAILED.map((f) => f.op)).filter((p) => p && p.t === 'session').map((p) => p.row.id);
+    const before = waiting();
     const [stateRow, sesRows] = await Promise.all([
       readState(),
       sbAll('study_sessions'),
     ]);
     if (stateRow && foldState(stateRow) && !PENDING.some((p) => p.t === 'state')) PENDING.push({ t: 'state' });
     const delIds = new Set(PENDING.filter((p) => p.t === 'delsession').map((p) => p.id));
-    const pendingAddIds = new Set(PENDING.filter((p) => p.t === 'session').map((p) => p.row.id));
+    // not in the answer, but still ours: waiting, refused, or finished while the cloud was answering
+    const pendingAddIds = new Set([...before, ...waiting(), ...SESSIONS.map((s) => s.id).filter((id) => !known.has(id))]);
     const rows = sesRows || [];
     // SAFETY: an empty cloud table against a phone full of sessions is never
     // "she deleted everything" — it's a rotated key, a wiped table, or a restored
@@ -424,7 +427,7 @@ async function pull() {
     // months of study history to match an empty cloud.
     if (!rows.length && SESSIONS.length) {
       SESSIONS = SESSIONS.filter((r) => !delIds.has(r.id));
-      SESSIONS.forEach((r) => { if (!pendingAddIds.has(r.id)) PENDING.push({ t: 'session', row: r }); });
+      SESSIONS.forEach((r) => { if (!waiting().includes(r.id)) PENDING.push({ t: 'session', row: r }); });
     } else {
       const map = new Map();
       rows.forEach((r) => map.set(r.id, r));
