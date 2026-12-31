@@ -361,6 +361,7 @@ const drafts = () => Object.fromEntries(Object.entries(load(LS.drafts, {})).filt
 const draft = (key) => (drafts()[key] || {}).v;
 function keepDraft(el) {
   const key = el && el.dataset && el.dataset.draft; if (!key) return;
+  dropOldSets();
   const all = drafts();
   const was = all[key], still = was && was.asked && parseW(was.v) === parseW(el.value); // the question is about this number only
   if (!el.value.trim() || (el.type === 'date' && el.value === todayISO())) delete all[key]; else all[key] = { v: el.value, at: Date.now(), ...(still && { asked: was.asked }) };
@@ -371,11 +372,17 @@ function keepDraft(el) {
     if (!['w', 'm', 's'].some((f) => all[`${f}:${exId}`]) || on === todayISO()) delete all[day];
     else if (on) all[day] = { v: on, at: Date.now() };
   }
+  // a day picked for a set that came from the workout: from now on it is one of this page, with its own date
+  if (field === 'd' && all[day] && !all[`w:${exId}`] && (all[`q:${exId}`] || {}).asked) {
+    all[`w:${exId}`] = all[`q:${exId}`]; delete all[`q:${exId}`];
+    const box = $('#lw'); if (box && box.dataset) box.dataset.draft = `w:${exId}`;
+  }
   save(LS.drafts, all);
-  if (was && was.asked && !still) { const q = $(`#ask-${CSS.escape(exId)}`); if (q) q.innerHTML = ''; }
+  if ((was && was.asked && !still) || (field === 'd' && isAsked(`w:${exId}`))) drawAsk(exId);
 }
 // logged: what was typed for it goes, but not another set of it that still waits for an answer
 function dropDrafts(exId, key) {
+  dropOldSets();
   const all = drafts(), stays = (k) => k !== key && all[k] && all[k].asked;
   for (const f of ['q', 'w', 'qm', 'qs', 'm', 's', 'd']) if (!stays(`${f === 'd' ? 'w' : f}:${exId}`)) delete all[`${f}:${exId}`];
   save(LS.drafts, all);
@@ -401,7 +408,7 @@ function oddWeight(exId, w) {
 }
 const isAsked = (key) => !!(drafts()[key] || {}).asked;
 // what the box of this screen holds: q = in the workout, w = on the exercise's page. A set still waiting on the
-// other one is shown here too, except one with its own date in the workout, where all is today
+// other one is taken over, except one with its own date in the workout, where all is today: that keeps only its question
 function boxKey(exId, own) {
   const mine = `${own}:${exId}`, other = `${own === 'q' ? 'w' : 'q'}:${exId}`;
   return !draft(mine) && isAsked(other) && !(own === 'q' && draft(`d:${exId}`)) ? other : mine;
@@ -415,25 +422,32 @@ const loseNote = (exs) => { const t = notLogged(exs); return t ? `\n${t}.` : '';
 // true = the question is on the screen, so don't log yet
 function askFirst(key, exId, w, el) {
   const d = drafts()[key];
-  if (d && d.asked && parseW(d.v) === w) { const twice = Date.now() - d.asked <= 700; if (twice) showAsk(exId, key); return twice; } // a double tap is no answer
+  if (d && d.asked && parseW(d.v) === w) { const twice = Date.now() - d.asked <= 700; if (twice) showAsk(exId); return twice; } // a double tap is no answer
   if (!oddWeight(exId, w)) return false;
   keepDraft(el); // with the date next to it
-  save(LS.drafts, { ...drafts(), [key]: { v: String(el.value), at: Date.now(), asked: Date.now() } });
-  showAsk(exId, key);
+  const all = drafts(), now = Date.now(); all[key] = { v: String(el.value), at: now, asked: now };
+  if (all[`d:${exId}`]) all[`d:${exId}`].at = now; // the day she picked lasts as long as the set
+  save(LS.drafts, all);
+  showAsk(exId);
   return true;
 }
+const dayOf = (key) => (key[0] === 'w' && draft(`d:${key.slice(2)}`)) || todayISO();
 function askHTML(exId, key) {
-  if (!isAsked(key)) return '';
-  const w = parseW(draft(key)), { last, guess } = oddWeight(exId, w) || {};
-  return `<div class="ask"><p>${fmtW(w)}?${last ? ` Last time it was ${fmtW(last)} 💗` : ''}<small>${FINISH_TAP ? 'Not logged yet. Tap Finish again to leave it out.' : 'Not logged yet'}</small></p>
-    <button type="button" class="yes" onclick="askGuess('${exId}')">${guess ? `It's ${fmtW(guess)}` : 'Change it'}</button>
-    <button type="button" onclick="askYes('${exId}')">Yes, ${fmtW(w)}</button></div>`;
+  const w = parseW(draft(key)), { last, guess } = oddWeight(exId, w) || {}, day = dayOf(key), args = `'${exId}','${key}'`;
+  return `<div class="ask"><p>${fmtW(w)}?${last ? ` Last time it was ${fmtW(last)} 💗` : ''}<small>Not logged yet${day === todayISO() ? '' : `, this one is for ${fmtDate(day)}`}${FINISH_TAP ? '. Tap Finish again to leave it out.' : ''}</small></p>
+    <button type="button" class="yes" onclick="askGuess(${args})">${guess ? `It's ${fmtW(guess)}` : 'Change it'}</button>
+    <button type="button" onclick="askYes(${args})">Yes, ${fmtW(w)}</button></div>`;
 }
-const askBox = (exId, key) => `<div id="ask-${exId}">${askHTML(exId, key)}</div>`;
-function showAsk(exId, key) {
-  const el = $(`#ask-${CSS.escape(exId)}`); if (!el) return;
-  el.innerHTML = askHTML(exId, key); intoView(el);
-}
+// every set of this exercise that waits, on whichever screen it was typed
+const asksHTML = (exId) => [`q:${exId}`, `w:${exId}`].filter(isAsked).map((key) => askHTML(exId, key)).join('');
+const askBox = (exId) => `<div id="ask-${exId}">${asksHTML(exId)}</div>`;
+function drawAsk(exId) { const el = $(`#ask-${CSS.escape(exId)}`); if (el) el.innerHTML = asksHTML(exId); return el; }
+/* The second tap of a double tap on Log can land on an answer, as the question scrolls in under
+   the finger. So no answer counts until it has been there, and still, for a moment. */
+let ASK_AT = 0, ASK_MOVES = false; // when it last appeared or moved; our own scroll is on its way
+const tooSoon = () => Date.now() - ASK_AT <= 700;
+function askMoved() { if (!ASK_MOVES) return; if (tooSoon()) ASK_AT = Date.now(); else ASK_MOVES = false; }
+function showAsk(exId) { ASK_AT = Date.now(); const el = drawAsk(exId); if (el) intoView(el); }
 // all of it on the screen: under the progress bar that stays at the top, above the keyboard
 function intoView(el) {
   if (!el.getBoundingClientRect) return;
@@ -442,24 +456,55 @@ function intoView(el) {
   const by = r.bottom > bottom ? Math.min(r.bottom - bottom, Math.max(0, r.top - top)) : Math.min(0, r.top - top); if (!by) return;
   const page = document.documentElement;
   if (by > page.scrollHeight - innerHeight - window.scrollY && document.activeElement) document.activeElement.blur(); // no room to scroll above the keyboard: close it
+  ASK_MOVES = true;
   window.scrollBy({ top: by, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 const inWorkout = () => location.hash.startsWith('#session/');
 const boxOf = (exId) => $(inWorkout() ? `#qlw-${CSS.escape(exId)}` : '#lw');
+// answers go through the box it was typed in; the set of the other screen has none here and is logged by itself, under its own day
+const isHere = (el, exId, key) => keyOf(el, `${inWorkout() ? 'q' : 'w'}:${exId}`) === key;
 const logNow = (exId) => (inWorkout() ? quickLog(exId) : fullLog(location.hash.split('/')[1], exId));
-function askYes(exId) {
-  const el = boxOf(exId), key = keyOf(el, `${inWorkout() ? 'q' : 'w'}:${exId}`), all = drafts();
+function askYes(exId, key) {
+  if (tooSoon()) return;
+  const el = boxOf(exId), all = drafts();
   if (!isAsked(key)) { render(); return; } // answered in another tab
+  if (!isHere(el, exId, key)) { logSet(exId, parseW(all[key].v), dayOf(key), key, true); return; }
   el.value = all[key].v; all[key].asked = 1; save(LS.drafts, all);
   logNow(exId);
 }
-function askGuess(exId) {
-  const el = boxOf(exId), key = keyOf(el, `${inWorkout() ? 'q' : 'w'}:${exId}`);
+function askGuess(exId, key) {
+  if (tooSoon()) return;
+  const el = boxOf(exId), here = isHere(el, exId, key);
   if (!isAsked(key)) { render(); return; }
   const { guess } = oddWeight(exId, parseW(draft(key))) || {};
+  if (guess && !here) { logSet(exId, guess, dayOf(key), key, true); return; }
   if (guess) { el.value = String(guess); logNow(exId); return; }
+  if (!here && inWorkout()) { location.hash = `#ex/${ACTIVE.dayId}/${exId}`; return; } // it has its own day: change it on its page
+  if (!here) { const all = drafts(); el.value = all[key].v; all[`w:${exId}`] = all[key]; delete all[key]; save(LS.drafts, all); drawAsk(exId); }
   const box = inWorkout() && $(`#ql-${CSS.escape(exId)}`); if (box) box.style.display = 'flex';
   el.focus(); if (el.select) el.select(); // still not logged until she changes it, so the question stays
+}
+// one set into the log, with all that goes with it. alone = it came from the other screen: what is typed in the box here stays
+function logSet(exId, w, date, key, alone) {
+  if (date > todayISO()) { toast('That date is still to come. Check the year 😊'); return; }
+  const isPR = addLog(exId, w, null, date);
+  if (alone) { const all = drafts(); delete all[key]; if (key[0] === 'w') delete all[`d:${exId}`]; save(LS.drafts, all); } else dropDrafts(exId, key);
+  const row = !alone && inWorkout() && $(`#ql-${CSS.escape(exId)}`); if (row) row.style.display = 'none'; // this one is done: close it, the others stay open
+  if (isPR && w > 0) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
+  if (inWorkout() && date === todayISO()) { freshActive(); if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); saveActive(); } }
+  render();
+}
+// drafts last a day. A set that waited that long goes too, but not without a word
+function dropOldSets() {
+  if (LOCKED) return;
+  const now = drafts(), old = Object.entries(load(LS.drafts, {})).filter(([k, d]) => d.asked && !now[k]); if (!old.length) return;
+  save(LS.drafts, now);
+  sayNext(() => old.map(([k, d]) => { const e = PLAN.days.flatMap((x) => x.exercises).find((x) => x.id === k.slice(2)); return `${fmtW(parseW(d.v))}${e ? ` for ${e.name}` : ''} waited a day and was not logged`; }).join('. '));
+  old.forEach(([k]) => drawAsk(k.slice(2)));
+}
+function sayNext(text) { // after the message that is on the screen
+  const say = () => { const t = text(); if (t) toast(t); };
+  if ($('#toast').hidden) say(); else setTimeout(say, 2500);
 }
 // leaving a screen with such a set on it, or coming back to one: say so, after any other message
 function exsOn(hash) {
@@ -467,9 +512,8 @@ function exsOn(hash) {
   return !d ? [] : route === 'session' ? d.exercises : route === 'ex' ? d.exercises.filter((e) => e.id === b) : [];
 }
 function sayNotLogged(...hashes) {
-  const exs = [...new Set(hashes.flatMap(exsOn))], say = () => { const t = notLogged(exs); if (t) toast(t); };
-  if (!notLogged(exs)) return;
-  if ($('#toast').hidden) say(); else setTimeout(say, 2500);
+  const exs = [...new Set(hashes.flatMap(exsOn))];
+  if (notLogged(exs)) sayNext(() => notLogged(exs));
 }
 let FINISH_TAP = null; // {what, at}: Finish was tapped with these sets still waiting
 
@@ -864,6 +908,7 @@ function refreshView() {
    box along, so a lift is not saved under yesterday. */
 let SHOWN_DAY = todayISO();
 function newDay() {
+  dropOldSets();
   const was = SHOWN_DAY; SHOWN_DAY = todayISO();
   if (SHOWN_DAY === was) return;
   document.querySelectorAll('#app input[type=date]').forEach((i) => { if (i.value === was) i.value = i.defaultValue = SHOWN_DAY; });
@@ -1146,7 +1191,7 @@ function viewSession(dayId) {
         <input type="text" inputmode="decimal" placeholder="kg" id="qlw-${e.id}" ${draftAttrs(key, prefill)}>
         <button type="button" class="step" onclick="bump('qlw-${e.id}',2.5)" aria-label="plus 2.5">+</button>
         <button class="save" onclick="quickLog('${e.id}')">Log</button>
-      </div>${askBox(e.id, key)}
+      </div>${askBox(e.id)}
       <div class="ql-toggle"><button onclick="toggleQuick('${e.id}')">⚖ log weight</button></div>
     </div>`;
   }).join('');
@@ -1182,13 +1227,7 @@ function quickLog(exId) {
   const box = $(`#qlw-${CSS.escape(exId)}`), key = keyOf(box, `q:${exId}`), w = parseW(box.value);
   if (!Number.isFinite(w) || w < 0) { toast('Pop in a weight first 😊'); return; }
   if (askFirst(key, exId, w, box)) return;
-  const isPR = addLog(exId, w, null, todayISO());
-  dropDrafts(exId, key);
-  const row = $(`#ql-${CSS.escape(exId)}`); if (row) row.style.display = 'none'; // this one is done: close it, the others stay open
-  if (isPR && w > 0) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
-  freshActive();
-  if (ACTIVE && !ACTIVE.done.includes(exId)) { ACTIVE.done.push(exId); saveActive(); }
-  render();
+  logSet(exId, w, todayISO(), key);
 }
 function quickCardio(exId) {
   const min = Math.round(parseW($(`#qlm-${CSS.escape(exId)}`).value));
@@ -1207,10 +1246,10 @@ function quickCardio(exId) {
 function finishSession() {
   ACTIVE = load(LS.active, null); // another tab may have finished it already
   if (!ACTIVE) { location.hash = ''; return; }
-  const exs = (getDay(ACTIVE.dayId) || { exercises: [] }).exercises, open = exs.filter((e) => !isCardioEx(e) && isAsked(boxKey(e.id, 'q'))), what = waitingFor(open).join();
+  const exs = (getDay(ACTIVE.dayId) || { exercises: [] }).exercises, open = exs.filter((e) => waitingFor([e]).length), what = waitingFor(open).join();
   if (what && !(FINISH_TAP && FINISH_TAP.what === what && Date.now() - FINISH_TAP.at > 700)) { // a set still waits for an answer: go there, Finish again is the answer too
     if (!FINISH_TAP || FINISH_TAP.what !== what) FINISH_TAP = { what, at: Date.now() };
-    [...open].reverse().forEach((e) => showAsk(e.id, boxKey(e.id, 'q'))); // the first one last, so that is where she ends up
+    [...open].reverse().forEach((e) => showAsk(e.id)); // the first one last, so that is where she ends up
     return;
   }
   if (!ACTIVE.done.length) { // nothing ticked is no workout; what she typed or logged stays
@@ -1263,7 +1302,7 @@ function viewExercise(dayId, exId) {
           <button type="button" class="step" onclick="bump('lw',2.5)" aria-label="plus 2.5">+</button>
         </div>
       </div>
-      <div class="full">${askBox(e.id, key)}</div>
+      <div class="full">${askBox(e.id)}</div>
       <div class="field full"><label>Date</label><input type="date" id="ld" ${dateAttrs(e.id, 'w')}></div>
       <button class="log-save" onclick="fullLog('${d.id}','${e.id}')">Save lift ✨</button>
     </div>
@@ -1281,10 +1320,7 @@ function fullLog(dayId, exId) {
   if (!Number.isFinite(w) || w < 0) { toast('Pop in a weight first 😊'); return; }
   if (date > todayISO()) { toast('That date is still to come. Check the year 😊'); return; }
   if (askFirst(key, exId, w, box)) return;
-  const isPR = addLog(exId, w, null, date);
-  dropDrafts(exId, key);
-  if (isPR && w > 0) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
-  render();
+  logSet(exId, w, date, key);
 }
 function viewCardioExercise(d, e) {
   const cs = cardioLogs(e.id); // [{l, c}] newest first
@@ -1688,6 +1724,7 @@ function render() {
     });
     if (location.hash !== lastRenderKey) window.scrollTo(0, 0); // keep scroll on same-view re-renders (picker/session toggles)
     lastRenderKey = location.hash;
+    if (html.includes('class="ask"')) ASK_AT = Date.now(); // drawn anew, perhaps in another place
     if (from !== lastRenderKey) sayNotLogged(from, route === 'session' ? lastRenderKey : ''); // on the exercise's own page the question is in sight
   }
 }
@@ -1735,8 +1772,11 @@ function migratePlan(plan) {
   // resume an unfinished workout if one was left open
   if (ACTIVE && isStale(ACTIVE)) bankActive();
   else if (ACTIVE && !location.hash.startsWith('#session/')) location.hash = `#session/${ACTIVE.dayId}`;
-  render();
+  render(); dropOldSets();
   window.addEventListener('hashchange', render);
+  window.addEventListener('scroll', askMoved, { passive: true });
+  if (window.visualViewport) for (const t of ['resize', 'scroll']) window.visualViewport.addEventListener(t, askMoved);
+  for (const t of ['touchmove', 'wheel']) window.addEventListener(t, () => { ASK_MOVES = false; }, { passive: true }); // she scrolls herself
   document.addEventListener('input', (e) => keepDraft(e.target));
   window.addEventListener('online', () => sync());
   window.addEventListener('offline', () => setSync('offline'));
