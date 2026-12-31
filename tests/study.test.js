@@ -95,6 +95,53 @@ cases['not strict: a locked phone keeps counting, but a session forgotten for da
   assert.strictEqual((await died(false, 82)).run('allTimeMin()'), 840);
 };
 
+// a device as the version before the merge left it: no note of what the cloud last said, and a plain queue
+const before = (p, change = () => {}) => {
+  p.close(); p.online = true; p.store.delete('ns_base');
+  const s = JSON.parse(p.store.get('ns_state')), q = JSON.parse(p.store.get('ns_pending') || '[]'); change(s, q);
+  p.store.set('ns_state', JSON.stringify(s)); p.store.set('ns_pending', JSON.stringify(q));
+};
+const cloudSays = (srv, ageMs, change) => { const r = srv.study_state; change(r.data); r.updated_at = r.data.updatedAt = new Date(Date.now() - ageMs).toISOString(); };
+const both = (srv, t) => [srv.study_state.data.goalMin, srv.study_state.data.strict, t.run('STATE.goalMin'), t.run('STATE.strict')];
+const HOUR = 3600e3;
+const oldLaptop = async (change, queue) => {
+  const srv = server(), A = phone(srv, 'A'), a = await open(A);
+  const maths = plant(a, 'Maths'), psych = plant(a, 'Psych'); await settle();
+  before(A, (s, q) => { s.updatedAt = new Date(Date.now() - 9 * HOUR).toISOString(); change(s); if (queue) q.push({ t: 'state' }); });
+  return { srv, A, maths, psych };
+};
+cases['first start after the update: a laptop with old settings takes over the cloud, even where that is the starting value'] = async () => {
+  const { srv, A, maths, psych } = await oldLaptop((s) => { s.goalMin = 480; s.strict = false; });
+  cloudSays(srv, HOUR, (d) => { d.goalMin = 540; d.strict = true; d.subjects[0].name = 'Maths P2'; d.subjects[1].archived = true; });
+  const t = await open(A); await settle(60);
+  assert.deepStrictEqual(both(srv, t), [540, true, 540, true]);
+  for (const g of [cloud(srv), garden(t)]) assert.deepStrictEqual(g, ['Maths P2'], 'renamed and tucked away on the other device');
+  assert.strictEqual(t.run('PENDING.length'), 0);
+};
+cases['first start after the update: a change made before the first answer changes only that'] = async () => {
+  const { srv, A } = await oldLaptop((s) => { s.goalMin = 480; s.strict = false; });
+  cloudSays(srv, HOUR, (d) => { d.goalMin = 540; d.strict = true; });
+  A.online = false; let t = await open(A); t.run('goalAdj(-30)'); await settle();
+  t = await reopen(A);
+  assert.deepStrictEqual(both(srv, t), [450, true, 450, true]);
+};
+cases['first start after the update: this device really is newer, so its settings go up'] = async () => {
+  for (const queued of [false, true]) {
+    const { srv, A } = await oldLaptop((s) => { s.goalMin = 480; s.strict = false; s.subjects[0].name = 'Maths P2'; s.updatedAt = new Date(Date.now() - HOUR).toISOString(); }, queued);
+    cloudSays(srv, 5 * HOUR, (d) => { d.goalMin = 540; d.strict = true; });
+    const t = await open(A); await settle(60);
+    assert.deepStrictEqual(both(srv, t), [480, false, 480, false], 'waiting: ' + queued);
+    assert.deepStrictEqual(cloud(srv), ['Maths P2', 'Psych']);
+  }
+};
+cases['first start after the update: a change still waiting in an older garden goes up, the rest follows the cloud'] = async () => {
+  const { srv, A, maths } = await oldLaptop((s) => { s.goalMin = 480; s.subjects.push({ id: 'new', name: 'Art', seed: 'x' }); }, true);
+  cloudSays(srv, HOUR, (d) => { d.subjects[0].name = 'Maths P2'; });
+  const t = await open(A); await settle(60);
+  assert.deepStrictEqual(cloud(srv), ['Art', 'Maths P2', 'Psych']); assert.deepStrictEqual(garden(t), ['Art', 'Maths P2', 'Psych']);
+  assert.strictEqual(t.run('PENDING.length'), 0);
+};
+
 /* run */
 (async () => {
   let bad = 0;

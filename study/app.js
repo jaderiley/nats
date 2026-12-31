@@ -54,6 +54,8 @@ let STATE = load(LS.state, null) || defaultState();
 let SESSIONS = load(LS.sessions, []);
 let PENDING = load(LS.pending, []);
 let FAILED = load(LS.failed, []); // ops the cloud permanently rejected — quarantined, never lost
+// first start of the version that merges: with nothing waiting, this garden is what the cloud last said here
+if (!load(LS.base, null) && !PENDING.concat(FAILED.map((f) => f.op)).some((p) => p && p.t === 'state')) save(LS.base, STATE);
 let ACTIVE = load(LS.active, null); // {subjectId, startedAt, accumMs, running, lastResume, distractions, awayPause}
 let SYNC_STATE = navigator.onLine ? 'pending' : 'offline';
 
@@ -334,7 +336,10 @@ function mergeState(base, mine, theirs, mineNewer) {
 // true = ours has something the cloud does not
 function foldState(row) {
   if (!row || !row.data || !row.data.subjects) return true;
-  const theirs = row.data, next = mergeState(load(LS.base, null) || defaultState(), STATE, theirs, Date.parse(STATE.updatedAt) > Date.parse(row.updated_at));
+  const seen = load(LS.base, null), theirs = row.data;
+  // never noted what the cloud said, or the cloud has something older than that: compare with the starting values
+  const base = seen && !(Date.parse(seen.updatedAt) > Date.parse(row.updated_at)) ? seen : defaultState();
+  const next = mergeState(base, STATE, theirs, Date.parse(STATE.updatedAt) > Date.parse(row.updated_at));
   const ahead = !sameGarden(next, theirs);
   STATE = ahead ? next : theirs;
   save(LS.state, STATE); save(LS.base, theirs);
