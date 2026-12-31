@@ -314,6 +314,50 @@ cases['use: a weight typed on an earlier day says so, one of today does not'] = 
   t.run("{ const d = load(LS.drafts, {}); for (const k in d) d[k].at = new Date().setHours(0, 0, 0, 0) - 60e3; save(LS.drafts, d); }");
   if (new Date().getHours() < 23) assert.deepStrictEqual(both(), [true, true]);
 };
+// ── a typing slip in a weight ──
+const lifter = async (...before) => { // a phone with these weights logged for leg press, one a day, the last one yesterday
+  const srv = server(), A = phone(srv, 'A'), t = A.open(); await settle(); t.run('confetti = () => {}; CSS = { escape: (s) => s }');
+  before.forEach((w, i) => t.run(`addLog('leg-press', ${w}, null, todayISO(new Date(Date.now() - ${before.length - i} * 864e5)))`)); await settle(60);
+  return { srv, A, t, n: () => t.run("logsFor('leg-press').length") - before.length, last: () => Number(t.run("logsFor('leg-press')[0].weight")), asked: () => t.run("$('#ask-leg-press').innerHTML") };
+};
+const typeAnd = { quick: (t, w) => t.run(`location.hash = '#session/mon'; $('#qlw-leg-press').value = '${w}'; quickLog('leg-press')`), page: (t, w) => t.run(`location.hash = '#ex/mon/leg-press'; $('#lw').value = '${w}'; $('#ld').value = todayISO(); fullLog('mon', 'leg-press')`) };
+cases['use: 425 instead of 42.5 asks once, with the likely weight as a tap, and never blocks'] = async () => {
+  for (const [where, put] of Object.entries(typeAnd)) {
+    const start = async () => { const x = await lifter(37.5, 40); x.t.run("startSession('mon')"); return x; };
+    let x = await start(); put(x.t, '425'); assert.strictEqual(x.n(), 0, where + ': not logged yet'); assert.deepStrictEqual(j(x.t.run('ACTIVE.done')), [], 'not ticked either');
+    assert.match(x.asked(), /425kg\? Last time it was 40kg/); assert.match(x.asked(), /42\.5kg/);
+    x.t.run('askGuess()'); assert.strictEqual(x.last(), 42.5, where); assert.strictEqual(x.n(), 1); assert.strictEqual(x.t.run('ASK'), null); assert.strictEqual(x.t.run('liftingPower()'), 43);
+    x = await start(); put(x.t, '425'); x.t.run('askYes()'); assert.strictEqual(x.last(), 425, where + ': yes is yes'); assert.strictEqual(x.n(), 1);
+    // the same button again, a moment later, is a yes as well; a double tap is not
+    x = await start(); put(x.t, '425'); put(x.t, '425'); assert.strictEqual(x.n(), 0, 'double tap'); x.t.run('ASK.at -= 5000'); put(x.t, '425'); assert.strictEqual(x.last(), 425); assert.strictEqual(x.n(), 1);
+    // corrected by hand: the question is over; another slip asks again
+    x = await start(); put(x.t, '425'); put(x.t, '42,5'); assert.strictEqual(x.last(), 42.5); assert.strictEqual(x.t.run('ASK'), null);
+    x = await start(); put(x.t, '425'); put(x.t, '4250'); assert.strictEqual(x.n(), 0); assert.match(x.asked(), /4250kg\?[\s\S]*42\.5kg/);
+    // nothing likely to offer: change it, or yes
+    x = await start(); put(x.t, '99'); assert.strictEqual(x.n(), 0); assert(!/It's/.test(x.asked())); assert.match(x.asked(), /Change it/); x.t.run('askGuess()'); assert.strictEqual(x.n(), 0); assert.strictEqual(x.t.run('ASK'), null);
+  }
+};
+cases['use: the question goes when the number is changed or the screen is left'] = async () => {
+  const { t } = await lifter(40); t.run("startSession('mon')"); typeAnd.quick(t, '425'); t.run("lastRenderKey = location.hash; render()"); assert(t.run("$('#app').innerHTML").includes('Last time it was'), 'a redraw keeps it');
+  t.run("keepDraft({ value: '42', type: 'text', dataset: { draft: 'q:leg-press' } })"); assert.strictEqual(t.run('ASK'), null);
+  typeAnd.quick(t, '425'); t.run("location.hash = '#prs'; render()"); assert.strictEqual(t.run('ASK'), null);
+};
+cases['use: no question the first time, after bodyweight, after a warm-up, or for a normal step up'] = async () => {
+  const quiet = [[[], 425], [[0], 60], [[60, 20], 62.5], [[60, 20], 60], [[2.5], 5], [[2], 6], [[5], 12.5], [[10], 25], [[20], 39], [[40], 80], [[40], 0], [[40], 4]];
+  for (const [had, w] of quiet) for (const put of Object.values(typeAnd)) { const x = await lifter(...had); x.t.run("startSession('mon')"); put(x.t, String(w)); assert.strictEqual(x.n(), 1, `${had} then ${w}`); assert.strictEqual(x.last(), w); }
+  const asks = [[[40], 425], [[40], 400], [[2], 20], [[7.5], 75], [[20], 100], [[60, 20], 200], [[40, 0], 425], [[60], 9999]];
+  for (const [had, w] of asks) { const x = await lifter(...had); x.t.run("startSession('mon')"); typeAnd.quick(x.t, String(w)); assert.strictEqual(x.n(), 0, `${had} then ${w}`); }
+};
+cases['use: a wrong record taken out also corrects the PR, the lifting power, its line and the month, on both phones'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = A.open(), b = B.open(); await settle(); for (const t of [a, b]) t.run('confetti = () => {}; CSS = { escape: (s) => s }');
+  a.run("addLog('leg-press', 40, null, todayISO()); startSession('mon')"); typeAnd.quick(a, '425'); a.run('askYes()'); await settle(60); b.run(SYNC); await settle(60);
+  for (const t of [a, b]) assert.strictEqual(t.run('liftingPower()'), 425);
+  a.run("delLog(LOGS.find(l => Number(l.weight) === 425).id)"); typeAnd.page(a, '42.5'); assert.match(a.run("$('#toast').textContent"), /New PR — 42\.5kg/); await settle(60); b.run(SYNC); await settle(60);
+  for (const t of [a, b]) {
+    assert.strictEqual(Number(t.run("bestLog('leg-press').weight")), 42.5); assert.strictEqual(t.run('liftingPower()'), 43); assert.strictEqual(t.run("powerSeries().pop().total"), 42.5);
+    assert.strictEqual(t.run("personalBests().find(b => b.id === 'leg-press').disp"), '42.5kg'); assert.strictEqual(t.run('monthlyRecap().prs'), 2); assert.strictEqual(t.run('monthlyRecap().volume'), 83);
+  }
+};
 cases['use: a date of another year says so'] = async () => {
   const t = phone(server(), 'A').open(), y = new Date().getFullYear(); await settle();
   assert.strictEqual(t.run(`fmtDate('${y}-01-05')`), '5 Jan'); assert.strictEqual(t.run(`fmtDate('${y - 1}-12-31')`), `31 Dec ${y - 1}`);
@@ -727,7 +771,7 @@ async function random(seed) {
 if (require.main !== module) module.exports = { server, phone, settle };
 else (async () => {
   let bad = 0;
-  for (const [name, fn] of Object.entries(cases)) {
+  for (const [name, fn] of Object.entries(cases).filter(([n]) => !process.env.ONLY || n.includes(process.env.ONLY))) {
     try { await fn(); console.log('ok  ', name); } catch (e) { bad++; console.log('FAIL', name, '-', String(e.message).split('\n')[0]); }
   }
   const seeds = Number(process.env.SEEDS || 150), from = Number(process.env.FROM || 1);

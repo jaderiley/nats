@@ -371,6 +371,7 @@ function keepDraft(el) {
     else if (on) all[day] = { v: on, at: Date.now() };
   }
   save(LS.drafts, all);
+  if (ASK && ASK.exId === exId && parseW(el.value) !== ASK.w) endAsk(); // she is changing it already
 }
 function dropDrafts(exId) { save(LS.drafts, Object.fromEntries(Object.entries(drafts()).filter(([k]) => k.slice(k.indexOf(':') + 1) !== exId))); }
 // typed before midnight, looked at after it: say so, it would be logged under today
@@ -378,6 +379,43 @@ const fromYesterday = (...keys) => keys.some((k) => draft(k) && todayISO(new Dat
 const draftAttrs = (key, value = '') => `data-draft="${key}" value="${esc(draft(key) ?? value)}"`;
 // a date she picked only comes back together with what she typed for it
 const dateAttrs = (exId, ...fields) => `data-draft="d:${exId}" value="${esc((fields.some((f) => draft(`${f}:${exId}`)) && draft(`d:${exId}`)) || todayISO())}"`;
+
+/* ── "425kg? Last time it was 40kg" ──
+   A slip like 425 for 42.5 would become her record. Far above the last time asks once,
+   right under the box; tapping Log again, or Yes, logs it as typed. */
+let ASK = null; // {exId, w, last, guess, at, box, go}: the question on the screen
+// null = nothing odd. Measured against the last real weight, and her best: after a warm-up set her normal weight is no surprise
+function oddWeight(exId, w) {
+  const had = logsFor(exId).map((l) => Number(l.weight)).filter((x) => x > 0); if (!had.length) return null;
+  const last = had[0], far = w > 2 * last && w - last >= 20, tenfold = w >= 10 && w >= 9 * last;
+  if (!(far || tenfold) || w <= 1.5 * Math.max(...had)) return null;
+  // the decimal point forgotten, or a 0 too many: only offered when it is close to last time
+  const guess = [10, 100].map((n) => Math.round((w / n) * 100) / 100).find((g) => g >= last / 2 && g <= last * 1.5);
+  return { exId, w, last, guess };
+}
+// true = the question is (still) on the screen, so don't log yet
+function askFirst(exId, w, box, go) {
+  if (ASK && ASK.exId === exId && ASK.w === w) { const again = Date.now() - ASK.at > 700; if (again) endAsk(); return !again; } // a double tap is no answer
+  endAsk();
+  const odd = oddWeight(exId, w); if (!odd) return false;
+  ASK = { ...odd, at: Date.now(), box, go };
+  const el = $(`#ask-${CSS.escape(exId)}`); if (el) el.innerHTML = askHTML(exId);
+  return true;
+}
+const askHTML = (exId) => (!ASK || ASK.exId !== exId ? '' : `<div class="ask"><p>${fmtW(ASK.w)}? Last time it was ${fmtW(ASK.last)} 💗</p>
+    <button type="button" class="yes" onclick="askGuess()">${ASK.guess ? `It's ${fmtW(ASK.guess)}` : 'Change it'}</button>
+    <button type="button" onclick="askYes()">Yes, ${fmtW(ASK.w)}</button></div>`);
+const askBox = (exId) => `<div id="ask-${exId}">${askHTML(exId)}</div>`;
+function endAsk() {
+  if (!ASK) return;
+  const el = $(`#ask-${CSS.escape(ASK.exId)}`); ASK = null; if (el) el.innerHTML = '';
+}
+function askYes() { if (!ASK) return; const { box, w, go } = ASK; $(box).value = String(w); ASK.at = 0; go(); }
+function askGuess() {
+  if (!ASK) return;
+  const { box, guess, go } = ASK, el = $(box); endAsk();
+  if (guess) { el.value = String(guess); go(); } else { el.focus(); if (el.select) el.select(); }
+}
 
 /* ── mutations (always local-first, then queued for sync) ── */
 function savePlan() {
@@ -1051,7 +1089,7 @@ function viewSession(dayId) {
         <input type="text" inputmode="decimal" placeholder="kg" id="qlw-${e.id}" ${draftAttrs(`q:${e.id}`, prefill)}>
         <button type="button" class="step" onclick="bump('qlw-${e.id}',2.5)" aria-label="plus 2.5">+</button>
         <button class="save" onclick="quickLog('${e.id}')">Log</button>
-      </div>
+      </div>${askBox(e.id)}
       <div class="ql-toggle"><button onclick="toggleQuick('${e.id}')">⚖ log weight</button></div>
     </div>`;
   }).join('');
@@ -1080,12 +1118,14 @@ function toggleDone(exId) {
   render();
 }
 function toggleQuick(exId) {
+  endAsk();
   const el = $(`#ql-${CSS.escape(exId)}`);
   if (el) { el.style.display = el.style.display === 'none' ? 'flex' : 'none'; const w = $(`#qlw-${CSS.escape(exId)}`); if (el.style.display === 'flex' && w) w.focus(); }
 }
 function quickLog(exId) {
   const w = parseW($(`#qlw-${CSS.escape(exId)}`).value);
   if (!Number.isFinite(w) || w < 0) { toast('Pop in a weight first 😊'); return; }
+  if (askFirst(exId, w, `#qlw-${CSS.escape(exId)}`, () => quickLog(exId))) return;
   const isPR = addLog(exId, w, null, todayISO());
   dropDrafts(exId);
   toggleQuick(exId); // this one is done: close it, the others stay open
@@ -1161,6 +1201,7 @@ function viewExercise(dayId, exId) {
           <button type="button" class="step" onclick="bump('lw',2.5)" aria-label="plus 2.5">+</button>
         </div>
       </div>
+      <div class="full">${askBox(e.id)}</div>
       <div class="field full"><label>Date</label><input type="date" id="ld" ${dateAttrs(e.id, 'w')}></div>
       <button class="log-save" onclick="fullLog('${d.id}','${e.id}')">Save lift ✨</button>
     </div>
@@ -1177,6 +1218,7 @@ function fullLog(dayId, exId) {
   const date = $('#ld').value || todayISO();
   if (!Number.isFinite(w) || w < 0) { toast('Pop in a weight first 😊'); return; }
   if (date > todayISO()) { toast('That date is still to come. Check the year 😊'); return; }
+  if (askFirst(exId, w, '#lw', () => fullLog(dayId, exId))) return;
   const isPR = addLog(exId, w, null, date);
   dropDrafts(exId);
   if (isPR && w > 0) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
@@ -1559,6 +1601,7 @@ function render() {
   if (LOCKED) { app.innerHTML = renderLock(); lastRenderKey = '__lock'; return; }
   const h = location.hash.replace(/^#\/?/, '');
   const [route, a, b] = h.split('/');
+  if (location.hash !== lastRenderKey) ASK = null; // the question belongs to the screen she left
   let html = '';
   if (route === 'day') html = viewDay(a);
   else if (route === 'session') html = viewSession(a);
@@ -1585,7 +1628,7 @@ function render() {
 }
 
 /* expose handlers used in inline HTML */
-Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, quickCardio, finishSession, fullLog, fullCardio, delLog, editMeta, addEx, renameEx, removeEx, moveEx, toggleKind, setDayEmoji, exportData, retrySync, bump, applyTemplate, saveAsTemplate, delTemplate, restoreStarters, pickToggle, pickCustom, pinPress, undoWorkout });
+Object.assign(window, { startSession, toggleDone, toggleQuick, quickLog, quickCardio, finishSession, fullLog, fullCardio, delLog, editMeta, addEx, renameEx, removeEx, moveEx, toggleKind, setDayEmoji, exportData, retrySync, bump, applyTemplate, saveAsTemplate, delTemplate, restoreStarters, pickToggle, pickCustom, pinPress, undoWorkout, askYes, askGuess });
 
 /* ── plan migration (idempotent; runs on every plan read, from the phone or the cloud) ── */
 function migratePlan(plan) {

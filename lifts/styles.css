@@ -243,6 +243,12 @@ a { color: var(--pink); text-decoration: none; }
   padding: 0 16px; border-radius: 13px; background: var(--grad); color: #fff; font-weight: 800;
 }
 
+/* ── "425kg? Last time it was 40kg" ── */
+.ask { background: var(--grad-soft); border-radius: 16px; padding: 12px; margin: 6px 4px; display: flex; flex-wrap: wrap; gap: 8px; }
+.ask p { flex: 1 0 100%; margin: 0; font-size: 14px; font-weight: 700; text-align: center; }
+.ask button { flex: 1; min-height: 44px; padding: 8px 10px; border-radius: 13px; background: var(--card); font-weight: 800; font-size: 14.5px; }
+.ask .yes { background: var(--grad); color: #fff; }
+
 /* ── weight stepper (− input +) ── */
 .stepper { display: flex; gap: 8px; align-items: stretch; }
 .stepper input {
