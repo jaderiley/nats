@@ -230,6 +230,39 @@ cases['Undo puts the session back everywhere, once, offline or not, however ofte
     assert.strictEqual(srv.study_sessions.size, 1); assert.strictEqual(a.run('PENDING.length'), 0);
   }
 };
+cases['the same session removed and put back on two devices counts once'] = async () => {
+  for (const first of [true, false]) { // Undo before the other heard of it, or after
+    const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = await open(A), id = plant(a, 'Maths'); await settle();
+    focus(a, id, 33); await settle(60); const b = await open(B), x = lastId(a);
+    a.run(`removeSession('${x}')`); b.run(`removeSession('${x}')`); a.run('undoRemove()'); if (!first) { await settle(80); b.run('pull()'); await settle(60); }
+    b.run('undoRemove()'); await settle(80); for (const t of [a, b, a, b]) { t.run('pull()'); await settle(60); t.run('flush()'); await settle(60); }
+    assert.strictEqual(srv.study_sessions.size, 1); for (const t of [a, b]) { assert.strictEqual(mins(t), 33); assert.strictEqual(t.run('PENDING.length + FAILED.length'), 0); }
+    const now = lastId(a); assert.match(now, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, 'an id the cloud takes'); assert.notStrictEqual(now, x);
+    // again and again: every time a row that is not among the removed ones
+    for (let i = 0; i < 3; i++) { a.run(`removeSession('${lastId(a)}'); undoRemove()`); await settle(60); } a.run('pull()'); await settle(60);
+    assert.strictEqual(srv.study_sessions.size, 1); assert.strictEqual(mins(a), 33);
+  }
+};
+cases['the note of a removal is in the cloud before the delete, whatever was changed after it'] = async () => {
+  for (const status of [503, 400]) {
+    const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'); await settle();
+    focus(a, id, 33); await settle(60); A.offline(); a.run(`removeSession('${lastId(a)}')`); a.run('goalAdj(30)'); await settle();
+    const seen = []; srv.hook = ({ method, url }) => { if (method === 'DELETE') seen.push(Object.keys(srv.study_state.data.subjects[0].removed || {}).length); return url.includes('study_state') && method !== 'GET' ? { status } : {}; };
+    A.reconnect(); await settle(80); assert.strictEqual(srv.study_sessions.size, 1, 'waits for its note'); assert.notStrictEqual(a.run('syncState()'), 'ok');
+    const h = srv.hook; srv.hook = (r) => { h(r); return {}; }; a.run('retrySync()'); await settle(80);
+    assert.strictEqual(srv.study_sessions.size, 0); assert(seen.length && seen.every((n) => n === 1)); assert.strictEqual(a.run('syncState()'), 'ok');
+  }
+};
+cases['every Undo stays within reach: after a second removal, and after another message'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  focus(a, id, 60); const one = lastId(a); focus(a, id, 33); const two = lastId(a); focus(a, id, 5); await settle(60);
+  const button = () => (a.run("$('#toast').className.includes('has-undo') ? $('#toast').innerHTML : ''").match(/<button[^>]*>([^<]*)/) || [])[1];
+  a.run(`removeSession('${one}')`); assert.strictEqual(button(), 'Undo'); a.run("toast('Saved')"); assert.strictEqual(button(), 'Undo 1h');
+  a.run(`removeSession('${two}')`); a.run('undoRemove()'); assert.strictEqual(mins(a), 38); assert.strictEqual(button(), 'Undo 1h');
+  a.run('undoRemove()'); assert.strictEqual(mins(a), 98); assert.strictEqual(button(), undefined);
+  await settle(80); assert.strictEqual(srv.study_sessions.size, 3);
+  a.run(`removeSession('${lastId(a)}')`); a.run("UNDO.forEach((u) => { u.until = 0; }); toast('Saved')"); assert.strictEqual(button(), undefined, 'over after its time');
+};
 cases['removed while a slow read is answering, or after the cloud refused it: gone for good'] = async () => {
   const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'); await settle();
   focus(a, id, 60); focus(a, id, 33); const wrong = lastId(a); await settle(60);

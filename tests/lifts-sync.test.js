@@ -38,7 +38,11 @@ function server() {
       if (u.searchParams.get('order')) rows.sort((a, b) => (a.id < b.id ? -1 : 1));
       return [200, j(rows.slice(0, 1000))];
     }
-    if (method === 'DELETE') { s[table].delete(id); return [204, null]; }
+    if (method === 'DELETE') { // only if the row still is what the other filters say
+      const r = s[table].get(id), at = u.searchParams.get('completed_at'), n = u.searchParams.get('exercises_done');
+      if (r && (!at || Date.parse(at.replace('eq.', '')) === Date.parse(r.completed_at)) && (!n || n === 'eq.' + r.exercises_done)) s[table].delete(id);
+      return [204, null];
+    }
     body.forEach((r) => s[table].set(r.id, j(r)));
     return [201, null];
   };
@@ -166,6 +170,47 @@ cases['use: a finished workout opened again with every tick taken off: asks, the
   t.run('confirm = () => true; finishSession()'); await settle(80);
   assert.strictEqual(t.run('SESSIONS.length'), 0); assert.strictEqual(srv.sessions.size, 0);
 };
+// phone A finished Monday with one tick and opened it again; B then ticks more
+const unticked = async (n = 5) => {
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = A.open(); await settle();
+  tick(a, 'mon', 1); a.run("finishSession(); startSession('mon')"); await settle(60);
+  const b = B.open(); await settle(60);
+  const more = async () => { b.run(`confetti = () => {}; startSession('mon'); for (let i = 1; i <= ${n}; i++) toggleDone(getDay('mon').exercises[i].id); finishSession()`); await settle(60); };
+  const none = () => a.run("asked = said = ''; confirm = (m) => { asked = m; return true; }; { const was = toast; toast = (m) => { said += m; was(m); }; } toggleDone(getDay('mon').exercises[0].id); finishSession()");
+  return { srv, A, B, a, b, more, none, cloud: () => [...srv.sessions.values()].map((s) => s.exercises_done) };
+};
+cases['use: every tick taken off here, more ticked on another device: that workout stays'] = async () => {
+  for (const n of [5, 1]) { // also when the number is the same
+    const { a, b, more, none, cloud } = await unticked(n); await more(); a.run('sync()'); await settle(60);
+    none(); await settle(80); b.run('sync()'); await settle(60);
+    assert.deepStrictEqual(cloud(), [n]); assert.strictEqual(a.run('SESSIONS.length'), 1); assert.strictEqual(b.run('SESSIONS.length'), 1);
+    assert(/stays as it is/.test(a.run('asked')), a.run('asked')); assert.strictEqual(a.run('PENDING.length'), 0);
+  }
+};
+cases['use: taken off while offline, or just before the other device saves: that workout stays, and it says so'] = async () => {
+  for (const how of ['offline', 'unseen', 'between', 'other offline']) {
+    const { srv, A, B, a, b, more, none, cloud } = await unticked();
+    let go; const gate = new Promise((r) => { go = r; });
+    if (how === 'offline') { A.offline(); await more(); none(); await settle(); assert.strictEqual(a.run('SESSIONS.length'), 0); A.reconnect(); }
+    if (how === 'unseen') { await more(); none(); }
+    if (how === 'between') { // read done, delete on its way
+      srv.hook = ({ phone: p, method }) => (p === 'A' && method === 'DELETE' ? { before: gate } : {});
+      none(); await settle(60); await more(); srv.hook = null; go();
+    }
+    if (how === 'other offline') { B.offline(); await more(); none(); await settle(80); assert.deepStrictEqual(cloud(), []); B.reconnect(); }
+    await settle(100); a.run('sync()'); await settle(80); b.run('sync()'); await settle(60);
+    assert.deepStrictEqual(cloud(), [5], how);
+    for (const t of [a, b]) { assert.deepStrictEqual(workouts(t), [['mon', 5]], how); assert.strictEqual(t.run('PENDING.length'), 0, how); }
+    if (how !== 'other offline') assert(/stays/.test(a.run('said')), how);
+  }
+};
+cases['use: every tick taken off, nobody else touched it: removed, also offline, added to in between, and after a restart'] = async () => {
+  const { srv, A, b, a, none, cloud } = await unticked(); finish(b, 'tue'); await settle(60);
+  A.offline(); a.run("toggleDone(getDay('mon').exercises[1].id); finishSession(); startSession('mon'); toggleDone(getDay('mon').exercises[1].id)");
+  none(); await settle(); assert.strictEqual(a.run('SESSIONS.length'), 0); assert(a.run('PENDING.length') > 0, 'says it still has to go');
+  A.close(); A.online = true; const t = A.open(); await settle(100); b.run('sync()'); await settle(60);
+  assert.deepStrictEqual(cloud(), [1]); for (const x of [t, b]) { assert.deepStrictEqual(workouts(x), [['tue', 1]]); assert.strictEqual(x.run('PENDING.length'), 0); }
+};
 cases['use: nothing ticked here never touches the workout another device did today'] = async () => {
   const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), t = A.open(); await settle();
   tick(t, 'mon', 3); t.run('finishSession()'); await settle(60); const before = j([...srv.sessions.values()]);
@@ -190,6 +235,29 @@ cases['use: a weight typed but not logged is there again after the app was close
   // a day later it is no longer what she was typing
   type('w:leg-press', '60'); const d = JSON.parse(A.store.get('nl_drafts')); d['w:leg-press'].at -= 25 * 3600e3; A.store.set('nl_drafts', JSON.stringify(d));
   assert(!t.run("viewExercise('mon', 'leg-press')").includes('value="60"'));
+};
+cases['use: an old date never comes back under a newly typed weight'] = async () => {
+  const A = phone(server(), 'A'), t = A.open(); await settle();
+  const type = (key, value, kind = 'text') => t.run(`keepDraft({ value: '${value}', type: '${kind}', dataset: { draft: '${key}' } })`);
+  const date = () => t.run("viewExercise('mon', 'leg-press')").match(/id="ld"[^>]*value="([^"]*)"/)[1], today = t.run('todayISO()');
+  type('d:leg-press', '2026-01-05', 'date'); type('w:leg-press', '40'); assert.strictEqual(date(), '2026-01-05');
+  type('w:leg-press', ''); type('w:leg-press', '55'); assert.strictEqual(date(), today);
+  // the date on the screen is what counts: chosen first, then the weight cleared and typed anew
+  const box = `document.querySelector('#app [data-draft="d:leg-press"]')`;
+  t.run(`${box}.value = '2026-01-06'`); type('w:leg-press', ''); type('w:leg-press', '56'); assert.strictEqual(date(), '2026-01-06');
+  t.run(`${box}.value = todayISO()`); type('w:leg-press', '57'); assert.strictEqual(date(), today);
+  // cardio: the date stays while one of the two is still there
+  t.run(`document.querySelector('#app [data-draft="d:x"]').value = '2026-01-07'`); type('m:x', '20'); type('s:x', '900'); type('m:x', '');
+  assert.strictEqual(t.run("draft('d:x')"), '2026-01-07'); type('s:x', ''); assert.strictEqual(t.run("draft('d:x')"), undefined);
+};
+cases['use: a weight typed on an earlier day says so, one of today does not'] = async () => {
+  const t = phone(server(), 'A').open(); await settle();
+  t.run("startSession('mon'); keepDraft({ value: '50', type: 'text', dataset: { draft: 'q:leg-press' } }); keepDraft({ value: '50', type: 'text', dataset: { draft: 'w:leg-press' } })");
+  const both = () => [t.run("viewSession('mon')"), t.run("viewExercise('mon', 'leg-press')")].map((h) => /[Tt]yped (this )?yesterday/.test(h));
+  assert.deepStrictEqual(both(), [false, false]);
+  // the same moment, looked at after midnight
+  t.run("{ const d = load(LS.drafts, {}); for (const k in d) d[k].at = new Date().setHours(0, 0, 0, 0) - 60e3; save(LS.drafts, d); }");
+  if (new Date().getHours() < 23) assert.deepStrictEqual(both(), [true, true]);
 };
 cases['use: a date of another year says so'] = async () => {
   const t = phone(server(), 'A').open(), y = new Date().getFullYear(); await settle();
