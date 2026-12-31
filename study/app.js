@@ -60,9 +60,13 @@ let ACTIVE = load(LS.active, null); // {subjectId, startedAt, accumMs, running, 
 let SYNC_STATE = navigator.onLine ? 'pending' : 'offline';
 
 function persistAll() { save(LS.state, STATE); save(LS.sessions, SESSIONS); save(LS.pending, PENDING); if (ACTIVE) save(LS.active, ACTIVE); else localStorage.removeItem(LS.active); }
+// an op by what it is, not which object: another tab's save makes us load the queue anew.
+// A garden op has its own id, so a change made while the last one is being sent stays queued.
+const opKey = (op) => `${op.t}:${op.row ? op.row.id : op.id || ''}`;
+const stateOp = () => ({ t: 'state', id: uuid() });
 function saveState() {
   STATE.updatedAt = new Date().toISOString();
-  PENDING = PENDING.filter((p) => p.t !== 'state').concat([{ t: 'state' }]);
+  PENDING = PENDING.filter((p) => p.t !== 'state').concat([stateOp()]);
   persistAll(); flush();
 }
 
@@ -380,19 +384,19 @@ async function flush() {
   setSync('pending');
   try {
     while (PENDING.length) {
-      const op = PENDING[0];
+      const op = PENDING[0], key = opKey(op);
       try {
         await pushOp(op);
       } catch (e) {
         if (!isPermanent(e)) throw e; // transient (offline, 5xx) — keep the queue, retry later
+        FAILED = FAILED.filter((f) => !f.op || opKey(f.op) !== key);
         FAILED.push({ op, status: e.status, why: String(e.message || ''), at: new Date().toISOString() });
         if (FAILED.length > 200) FAILED.splice(0, FAILED.length - 200);
         save(LS.failed, FAILED);
       }
-      // remove THIS op by identity, not shift() — a rapid saveState() may have
+      // remove THIS op, not shift() — a rapid saveState() may have
       // replaced the state marker mid-push (same lost-update guard as lifts)
-      const idx = PENDING.indexOf(op);
-      if (idx >= 0) PENDING.splice(idx, 1);
+      PENDING = PENDING.filter((p) => opKey(p) !== key);
       save(LS.pending, PENDING);
     }
     if (!FAILED.length) save(LS.synced, new Date().toISOString());
@@ -421,7 +425,7 @@ async function pull() {
     const sesRows = await sbAll('study_sessions');
     const seen = localStorage.getItem(LS.base), stateRow = await readState();
     // a save got through while this was on its way: the answer may be older, the next read has it
-    if (stateRow && localStorage.getItem(LS.base) === seen && foldState(stateRow) && !PENDING.some((p) => p.t === 'state')) PENDING.push({ t: 'state' });
+    if (stateRow && localStorage.getItem(LS.base) === seen && foldState(stateRow) && !PENDING.some((p) => p.t === 'state')) PENDING.push(stateOp());
     const delIds = new Set(PENDING.filter((p) => p.t === 'delsession').map((p) => p.id));
     // not in the answer, but still ours: waiting, refused, or finished while the cloud was answering
     const pendingAddIds = new Set([...before, ...waiting(), ...SESSIONS.map((s) => s.id).filter((id) => !known.has(id))]);

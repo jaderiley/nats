@@ -155,6 +155,21 @@ cases['a change saved while a slow read is answering is not put back by that rea
   }
 };
 
+cases['a session sent or refused while another tab saves leaves the queue, and is refused once'] = async () => {
+  for (const status of [0, 400]) {
+    const srv = server(), A = phone(srv, 'A'), a = await open(A), id = plant(a, 'Maths'); await settle();
+    const b = await open(A); await settle();
+    let go; const gate = new Promise((r) => { go = r; });
+    srv.hook = ({ method, url }) => (method === 'POST' && url.includes('study_sessions') ? { before: gate, status } : {});
+    focus(a, id, 20); await settle(); b.deliver(); b.run('goalAdj(30)'); await settle(); a.deliver();
+    const posts = () => srv.writes.filter((w) => JSON.stringify(w).includes('study_sessions')).length;
+    go(); await settle(80); a.deliver(); b.deliver(); await settle(40);
+    assert.strictEqual(JSON.parse(A.store.get('ns_failed') || '[]').length, status ? 1 : 0, 'refused entries');
+    assert.strictEqual(JSON.parse(A.store.get('ns_pending')).length, 0, 'waiting');
+    assert.strictEqual(srv.study_state.data.goalMin, 570);
+  }
+};
+
 /* run */
 (async () => {
   let bad = 0;
