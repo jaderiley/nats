@@ -1,5 +1,5 @@
 /* Lifts sync, replayed on fake phones and tabs against a fake server.
-   Run: node tests/lifts-sync.test.js  (SEEDS=500 for more random runs) */
+   Run: node tests/lifts-sync.test.js  (SEEDS=500 for more random runs, CLOCK=00:05 or CLOCK=2026-12-30T23:55 to start at that time) */
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
 const { execSync } = require('child_process');
@@ -9,6 +9,12 @@ const NEW = fs.readFileSync(process.env.APP || path.join(root, 'lifts', 'app.js'
 // the version on her phone before this change, to build real old storage
 const OLD = execSync('git show 82f2e39:lifts/app.js', { cwd: root, maxBuffer: 1e7 }).toString();
 const j = (v) => JSON.parse(JSON.stringify(v));
+// every phone and the cloud share this clock; it runs on from the time it was set to.
+const Real = Date; let OFF = 0;
+const setClock = (s) => { OFF = s ? new Real(s).getTime() - Real.now() : 0; };
+const START = process.env.CLOCK && (process.env.CLOCK.includes('T') ? process.env.CLOCK : new Real().toLocaleDateString('sv') + 'T' + process.env.CLOCK);
+globalThis.Date = class extends Real { constructor(...a) { super(...(a.length ? a : [Real.now() + OFF])); } static now() { return Real.now() + OFF; } };
+setClock(START);
 
 function server() {
   const s = { plan: null, study_state: null, logs: new Map(), sessions: new Map(), study_sessions: new Map(), hook: null, writes: [] };
@@ -58,7 +64,7 @@ function phone(srv, name, opts = {}) {
     const tab = { listeners, timers, dead: false, el: {} };
     const emit = (type, e) => (listeners[type] || []).forEach((f) => f(e));
     const ctx = {
-      console, URL, AbortController, setTimeout: (f, ms) => { const t = setTimeout(f, ms); t.unref(); return t; }, clearTimeout,
+      console, URL, Date, AbortController, setTimeout: (f, ms) => { const t = setTimeout(f, ms); t.unref(); return t; }, clearTimeout,
       setInterval: (f) => { timers.push(f); return timers.length; },
       crypto: require('crypto').webcrypto, encodeURIComponent,
       navigator: {
@@ -493,17 +499,48 @@ cases['use: last week\'s workout still on the screen: it is saved for last week,
     assert(!A.store.has('nl_active'), what);
   }
 };
+// ticked two and finished, opened again and ticked a third, then removed; the phone is opened hours later
+const removedWhileOpen = async (by, [finished, ticked, removed, opened], then = () => {}) => {
+  setClock(finished);
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), t = A.open(); await settle();
+  tick(t, 'mon', 2); t.run('finishSession()'); await settle(60);
+  t.run("startSession('mon')"); setClock(ticked); t.run("toggleDone(getDay('mon').exercises[2].id)");
+  if (by.endsWith('closed')) A.close();
+  setClock(removed);
+  if (by === 'this phone') t.run('undoWorkout(SESSIONS[0].id)');
+  else { const b = B.open(); await settle(60); b.run('undoWorkout(SESSIONS[0].id)'); await settle(60); if (A.tabs.length) t.run('sync()'); }
+  await settle(60); A.close();
+  setClock(opened); await then(A, B, srv);
+  const u = A.open(); await settle(80);
+  return { srv, A, B, u };
+};
+const NOON = ['2026-12-30T12:00:00', '2026-12-30T12:05:00', '2026-12-30T12:30:00', '2026-12-30T19:30:00'];
+const MIDNIGHT = ['2026-12-30T23:50:00', '2026-12-31T00:05:00', '2026-12-31T00:10:00', '2026-12-31T08:00:00'];
 cases['use: a removed workout stays removed, also when it was open again with a new tick'] = async () => {
-  for (const by of ['this phone', 'laptop', 'laptop, phone closed']) {
-    const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), t = A.open(); await settle();
+  for (const [when, times] of [['noon', NOON], ['over midnight', MIDNIGHT]]) for (const by of ['this phone', 'laptop', 'laptop, phone closed']) {
+    const { srv, u } = await removedWhileOpen(by, times), why = `${by}, ${when}`;
+    assert.deepStrictEqual(workouts(u), [], why); assert.strictEqual(srv.sessions.size, 0, why); assert.strictEqual(u.run('PENDING.length'), 0, why);
+  }
+};
+cases['use: removed over midnight, and the phone first opens without internet or beside other workouts: it stays removed'] = async () => {
+  for (const other of [false, true]) {
+    const { srv, A, u } = await removedWhileOpen('laptop, phone closed', MIDNIGHT, async (a, B) => { if (other) { finish(B.tabs[0], 'wed'); await settle(60); } a.online = false; });
+    assert.strictEqual(workouts(u).length, 2, 'offline nothing is known yet, so nothing is lost');
+    A.close(); const v = A.open(); await settle(60); A.reconnect(); await settle(80);
+    assert.deepStrictEqual(workouts(v), other ? [['wed', 1]] : []); assert.strictEqual(srv.sessions.size, other ? 1 : 0); assert.strictEqual(v.run('PENDING.length + FAILED.length'), 0);
+  }
+};
+cases['use: exercises done after midnight stay when only the workout of the evening before is removed later'] = async () => {
+  for (const refused of [false, true]) {
+    setClock(MIDNIGHT[0]); const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), t = A.open(); await settle();
     tick(t, 'mon', 2); t.run('finishSession()'); await settle(60);
-    t.run("startSession('mon'); toggleDone(getDay('mon').exercises[2].id)");
-    if (by === 'this phone') t.run('undoWorkout(SESSIONS[0].id)');
-    else { if (by.endsWith('closed')) A.close(); const b = B.open(); await settle(60); b.run('undoWorkout(SESSIONS[0].id)'); await settle(60); if (A.tabs.length) t.run('sync()'); }
-    await settle(60); A.close();
-    const a = JSON.parse(A.store.get('nl_active')); a.startedAt -= 7 * 3600e3; a.lastAt -= 7 * 3600e3; A.store.set('nl_active', JSON.stringify(a));
-    const u = A.open(); await settle(80);
-    assert.deepStrictEqual(workouts(u), [], by); assert.strictEqual(srv.sessions.size, 0, by); assert.strictEqual(u.run('PENDING.length'), 0, by);
+    t.run("startSession('mon')"); setClock(MIDNIGHT[1]); t.run("toggleDone(getDay('mon').exercises[2].id)"); A.close();
+    setClock(MIDNIGHT[3]); if (refused) srv.hook = ({ method, url }) => (method === 'POST' && url.includes('/sessions') ? { lose: true } : {});
+    const u = A.open(); await settle(80); const b = B.open(); await settle(60);
+    assert.deepStrictEqual(workouts(b).map((w) => w[1]).sort(), [1, 2], 'both days are there');
+    b.run('undoWorkout(SESSIONS.find((s) => s.exercises_done === 2).id)'); await settle(60);
+    srv.hook = null; u.run('sync()'); await settle(80);
+    assert.deepStrictEqual(workouts(u), [['mon', 1]]); assert.deepStrictEqual([...srv.sessions.values()].map((s) => s.exercises_done), [1]);
   }
 };
 cases['use: a phone that was offline does not lower a workout that grew on the laptop since'] = async () => {
@@ -831,8 +868,10 @@ if (require.main !== module) module.exports = { server, phone, settle };
 else (async () => {
   let bad = 0;
   for (const [name, fn] of Object.entries(cases).filter(([n]) => !process.env.ONLY || n.includes(process.env.ONLY))) {
+    setClock(START);
     try { await fn(); console.log('ok  ', name); } catch (e) { bad++; console.log('FAIL', name, '-', String(e.message).split('\n')[0]); }
   }
+  setClock(START);
   const seeds = Number(process.env.SEEDS || 150), from = Number(process.env.FROM || 1);
   let failed = [];
   for (let s = from; s < from + seeds; s++) {

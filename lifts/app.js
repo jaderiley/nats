@@ -562,11 +562,11 @@ function remove(id, t) {
   persistRows(); flush();
 }
 function deleteLog(id) { remove(id, 'dellog'); }
-function addSession(dayId, done, at) {
+function addSession(dayId, done, at, of) {
   const row = { id: uuid(), day_id: dayId, completed_at: new Date(at || Date.now()).toISOString(), duration_min: null, exercises_done: done };
   reloadRows();
   SESSIONS.push(row);
-  PENDING.push({ t: 'session', row });
+  PENDING.push({ t: 'session', row, ...(of && { of }) });
   persistRows(); flush();
   return row;
 }
@@ -578,7 +578,8 @@ function todaysWorkout(dayId, at) {
   const t = row && load(LS.ticks, {})[row.id];
   return { row, ticks: t && t.length === row.exercises_done ? t : null };
 }
-function saveWorkout(a, at) {
+// of = the finished workout these ticks were added to, when the app saves them by itself: see reconcile
+function saveWorkout(a, at, of) {
   reloadRows();
   const { row: old, ticks } = todaysWorkout(a.dayId, at);
   // opened again before midnight, saved after it: what that workout already counts stays there
@@ -599,7 +600,7 @@ function saveWorkout(a, at) {
     PENDING = PENDING.filter((p) => !isIt(p)).concat([{ t: 'session', row }]);
     FAILED = FAILED.filter((f) => !isIt(f.op));
     persistRows(); flush();
-  } else row = addSession(a.dayId, done.length, at);
+  } else row = addSession(a.dayId, done.length, at, of);
   const own = load(LS.own, {}), was = own[row.id] || []; delete own[row.id];
   save(LS.own, Object.fromEntries(Object.entries(own).slice(-9).concat(mine ? [[row.id, was.concat([stampOf(row)]).slice(-9)]] : [])));
   if (row.exercises_done === done.length) save(LS.ticks, Object.fromEntries(Object.entries(load(LS.ticks, {})).filter(([id]) => id !== row.id).slice(-9).concat([[row.id, done]])));
@@ -774,6 +775,9 @@ function reconcile(row, logRows, sesRows) {
     }
     storePlan(); save(LS.base, BASE); // plan first: killed in between, the next sync merges again. The other way round it undid the other phone's change
   }
+  // ticks after midnight on a workout that another device had already removed: they go with it, as before midnight.
+  // Only this first read counts: once both workouts are in the cloud, removing one leaves the other
+  PENDING.forEach((p) => { if (p.of && DELETED[p.of]) bury({ [p.row.id]: new Date().toISOString() }); delete p.of; });
   // rows of a deleted id never go up again
   PENDING = PENDING.filter((p) => !(isAdd(p) && DELETED[p.row.id]));
   FAILED = FAILED.filter((f) => !(f.op && f.op.row && DELETED[f.op.row.id]));
@@ -1135,7 +1139,7 @@ const saveActive = () => { ACTIVE.lastAt = Date.now(); save(LS.active, ACTIVE); 
 function bankActive() {
   const a = ACTIVE; ACTIVE = null;
   if (a && a.done && a.done.length && (a.lastAt || !a.sid) && !(a.sid && DELETED[a.sid])) { // sid: a finished workout opened again. Without lastAt nothing was touched; removed since stays removed
-    saveWorkout(a, a.lastAt || a.startedAt);
+    saveWorkout(a, a.lastAt || a.startedAt, a.sid);
     const d = getDay(a.dayId);
     toast(`Saved your ${d ? d.label + ' ' : ''}workout ✓`);
   }
