@@ -89,7 +89,7 @@ function nextId(id) {
   do id = /[0-9a-f]{8}$/.test(id) ? id.slice(0, -8) + ((parseInt(id.slice(-8), 16) + 1) % 2 ** 32).toString(16).padStart(8, '0') : id + '-00000001'; while (gone.has(id));
   return id;
 }
-let UNDO = []; // taken out in the last seconds {row, until}, newest last; every message shows the button
+let UNDO = []; // taken out in the last seconds {row, until} or {tucked: subject id, until}, newest last; every message shows the button
 const undoMore = () => UNDO.forEach((u) => { u.until = Date.now() + 8000; });
 const DEL_TRIES = 3; // a cloud that keeps the row anyway: stop asking, the note keeps it hidden here
 const delTries = (id) => load(LS.tries, {})[id] || 0;
@@ -107,6 +107,7 @@ function removeSession(id) {
 }
 function undoRemove() {
   const last = UNDO.pop(); if (!last) return;
+  if (last.tucked) { undoMore(); bringBack(last.tucked); return; }
   reread();
   const row = { ...last.row, id: nextId(last.row.id) }; undoMore(); // a new id: the old one stays removed everywhere
   if (!SESSIONS.some((s) => s.id === row.id)) { SESSIONS.push(row); PENDING.push({ t: 'session', row }); } // else the other device put it back already
@@ -116,8 +117,32 @@ function undoRemove() {
 let allSessOf = null; // the subject whose whole list is open
 function showAllSess(id) { allSessOf = id; render(); }
 
+/* ── tuck a subject away and bring it back ──
+   `tucks` counts both: odd = tucked away, even = in the garden, and between devices the highest
+   counts. `archived` alone (v8 and before) is a first time away. Those versions keep `tucks` but
+   go on saying archived: true, so that is left as it is and never read once there is a count. */
+const tucksOf = (s) => s.tucks || (s.archived ? 1 : 0);
+const isTucked = (s) => tucksOf(s) % 2 === 1;
+function setTucks(s, n) {
+  if (n > 1) s.tucks = n;
+  if (n % 2) s.archived = true; else delete s.archived;
+}
+// true = done; false = it already was, here or in another tab
+function tuck(id, away) {
+  reread();
+  const s = getSubject(id); if (!s || isTucked(s) === away) return false;
+  setTucks(s, tucksOf(s) + 1); saveState();
+  return true;
+}
+function bringBack(id) {
+  const did = tuck(id, false), s = getSubject(id); render(); if (!s) return;
+  UNDO = UNDO.filter((u) => u.tucked !== id);
+  toast(did ? `${s.name} is back in your garden 🌿` : `${s.name} is already in your garden 🌿`);
+}
+
 /* ── data accessors ── */
-const subjects = () => STATE.subjects.filter((s) => !s.archived);
+const subjects = () => STATE.subjects.filter((s) => !isTucked(s));
+const tuckedAway = () => STATE.subjects.filter(isTucked);
 const getSubject = (id) => STATE.subjects.find((s) => s.id === id);
 const sessionsFor = (id) => SESSIONS.filter((s) => s.subject_id === id);
 const totalMin = (id) => sessionsFor(id).reduce((sum, s) => sum + (Number(s.minutes) || 0), 0);
@@ -366,7 +391,7 @@ const isPermanent = (e) => e && e.status >= 400 && e.status < 500 && e.status !=
 
 /* The garden is one row in the cloud, shared by every device. What is there is folded
    into ours before we write, and we only write over the row we just read. A subject is
-   never deleted, only tucked away, so all of them stay. BASE = the row as last seen. */
+   never deleted, only tucked away (see tucksOf), so all of them stay. BASE = the row as last seen. */
 const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((n) => [n, x[n]])) : x)); // the database reorders keys
 const sameGarden = (a, b) => canon({ ...a, updatedAt: 0 }) === canon({ ...b, updatedAt: 0 });
 function mergeState(base, mine, theirs, mineNewer) {
@@ -379,8 +404,8 @@ function mergeState(base, mine, theirs, mineNewer) {
       const m = find(mine, id), t = find(theirs, id);
       if (!m || !t) return m || t;
       const s = { ...t, name: pick((find(base, id) || {}).name, m.name, t.name) };
-      if (m.archived) s.archived = true;
-      if (m.removed) s.removed = { ...t.removed, ...m.removed };
+      if (tucksOf(m) > tucksOf(t)) setTucks(s, tucksOf(m));
+      if (m.removed) s.removed = { ...m.removed, ...t.removed }; // same one removed here and there: the time in the cloud stays, or two devices keep correcting each other
       return s;
     }) };
 }
@@ -539,11 +564,12 @@ function updateSyncBar() {
 
 /* ── toast & leaf burst ── */
 let toastTimer = null;
+const shortName = (id) => { const c = [...(getSubject(id) || { name: '' }).name]; return c.length > 12 ? c.slice(0, 11).join('') + '…' : c.join(''); };
 function toast(msg, label) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
   UNDO = UNDO.filter((u) => u.until > Date.now());
   const last = UNDO[UNDO.length - 1]; t.className = 'toast' + (last ? ' has-undo' : '');
-  if (last) t.innerHTML = `<span>${esc(msg)}</span><button onclick="undoRemove()">${label || `Undo ${fmtDur(last.row.minutes)}`}</button>`;
+  if (last) t.innerHTML = `<span>${esc(msg)}</span><button onclick="undoRemove()">${label || `Undo ${last.row ? fmtDur(last.row.minutes) : esc(shortName(last.tucked))}`}</button>`;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; UNDO = []; }, last ? Math.max(2600, last.until - Date.now()) : 2600);
 }
 function leafBurst(big) {
@@ -818,7 +844,7 @@ function plantGo() {
 
 function viewSubject(id) {
   const s = getSubject(id);
-  if (!s || s.archived) { location.hash = ''; return ''; }
+  if (!s || isTucked(s)) { location.hash = ''; return ''; }
   const tot = totalMin(id);
   const tier = tierFor(tot);
   const next = nextMilestone(tot);
@@ -846,7 +872,7 @@ function viewSubject(id) {
 
 function viewEditSub(id) {
   const s = getSubject(id);
-  if (!s) { location.hash = ''; return ''; }
+  if (!s || isTucked(s)) { location.hash = ''; return ''; }
   return backRow('Edit subject', esc(s.name), `#subject/${id}`) + `
     <div class="card">
       <label class="field-label" for="edit-name">Name</label>
@@ -854,7 +880,7 @@ function viewEditSub(id) {
       <button class="btn-main" onclick="saveSubjectEdit('${id}')">Save</button>
     </div>
     <button class="btn-ghost btn-danger" onclick="archiveSubject('${id}')">Remove from garden 🍂</button>
-    <p class="note" style="text-align:center">Removing hides the tree — its history is kept safe.</p>`;
+    <p class="note" style="text-align:center">Removing hides the tree, its history is kept safe.<br>Bring it back any time in Settings.</p>`;
 }
 function saveSubjectEdit(id) {
   const s = getSubject(id); if (!s) return;
@@ -866,10 +892,11 @@ function saveSubjectEdit(id) {
 }
 function archiveSubject(id) {
   const s = getSubject(id); if (!s) return;
-  if (!confirm(`Remove ${s.name} from your garden? Its tree and history are kept, just tucked away.`)) return;
-  reread(); (getSubject(id) || s).archived = true; saveState();
+  if (!confirm(`Remove ${s.name} from your garden? Its tree and history are kept, just tucked away. You can bring it back in Settings.`)) return;
+  const did = tuck(id, true);
+  if (did) { UNDO.push({ tucked: id }); undoMore(); }
   location.hash = '';
-  toast(`${s.name} tucked away 🍂`);
+  toast(`${s.name} tucked away 🍂`, did && 'Undo');
 }
 
 function viewFocus(id) {
@@ -919,6 +946,7 @@ function viewSettings() {
         <label class="switch"><input type="checkbox" ${STATE.strict ? 'checked' : ''} onchange="toggleStrict(this.checked)"><span class="knob"></span></label>
       </div>
     </div>
+    ${tuckedHTML()}
     <div class="card">
       <div class="set-row"><div><b>Cloud backup</b><span class="hint">${esc(syncLine())}${last ? ` · last backup ${fmtDate(todayISO(new Date(last)))}` : ' · never backed up yet'}</span></div>
         <span class="sync-dot${syncState() === 'ok' ? '' : ' ' + syncState()}"></span></div>
@@ -928,6 +956,17 @@ function viewSettings() {
         <button class="pill-btn" onclick="exportData()">Download</button></div>
     </div>
     <button class="btn-ghost" onclick="location.href='../'">🏡 Back to Nat’s hub</button>`;
+}
+function tuckedHTML() {
+  const away = tuckedAway(); if (!away.length) return '';
+  return `<div class="card">
+      <label class="field-label">Tucked away 🍂</label>
+      ${away.map((s) => {
+        const tot = totalMin(s.id), n = sessionsFor(s.id).length;
+        return `<div class="set-row"><div><b>${esc(s.name)}</b><span class="hint">${tierFor(tot).emoji} ${tierFor(tot).name} · ${fmtDur(tot)} · ${n} session${n === 1 ? '' : 's'}</span></div>
+        <button class="pill-btn" onclick="bringBack('${s.id}')" aria-label="Bring back ${esc(s.name)}">Bring back</button></div>`;
+      }).join('')}
+    </div>`;
 }
 function syncLine() {
   const st = syncState();

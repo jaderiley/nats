@@ -321,6 +321,113 @@ cases['a phone still on the version before (v7) keeps the removal, and the two s
   assert.strictEqual(a.run(`Object.keys(getSubject('${id}').removed).length`), 1);
   const n = srv.writes.length; await round(); await round(); assert.strictEqual(srv.writes.length, n, 'no more writes');
 };
+// ── a tucked-away subject brought back ──
+const tuck = (t, id) => t.run(`archiveSubject('${id}')`), back = (t, id) => t.run(`bringBack('${id}')`);
+const tucked = (t) => j(t.run('tuckedAway().map(s => s.name)')).sort();
+// every device reads and writes until nothing moves any more
+const calm = async (srv, ...tabs) => {
+  const round = async () => { const n = srv.writes.length; for (const t of tabs) { t.deliver(); t.run('pull()'); await settle(50); t.run('flush()'); await settle(50); } return srv.writes.slice(n); };
+  let i = 0, w; while ((w = await round()).length) { if (process.env.SHOW && i > 1) console.log('round', i, w.join(', ')); assert(i++ < 8, 'still writing: ' + w.join(', ')); }
+  assert.deepStrictEqual(await round(), [], 'no more writes');
+};
+const two = async () => { const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = await open(A), id = plant(a, 'Maths'); await settle();
+  focus(a, id, 300); focus(a, id, 33); await settle(60); const b = await open(B); await settle(60); return { srv, A, B, a, b, id }; };
+cases['a subject tucked away is in Settings and comes back with its tree, hours and sessions'] = async () => {
+  const { srv, a, b, id } = await two(), was = j(a.run(`getSubject('${id}')`)), byId = (t) => j(t.run('SESSIONS')).sort((x, y) => (x.id < y.id ? -1 : 1)), ses = byId(a);
+  assert(!a.run('viewSettings()').includes('Tucked away'), 'nothing to bring back: no card');
+  tuck(a, id); await calm(srv, a, b);
+  for (const t of [a, b]) { assert.deepStrictEqual(garden(t), []); assert.deepStrictEqual(tucked(t), ['Maths']); assert.match(t.run('viewSettings()'), /Tucked away[\s\S]*Maths[\s\S]*5h 33m[\s\S]*2 sessions[\s\S]*Bring back/); }
+  back(b, id); await calm(srv, a, b);
+  for (const t of [a, b]) { assert.deepStrictEqual(garden(t), ['Maths']); assert.deepStrictEqual(tucked(t), []); assert.strictEqual(t.run(`totalMin('${id}')`), 333); assert.deepStrictEqual(byId(t), ses);
+    const now = j(t.run(`getSubject('${id}')`)); for (const k of Object.keys(was)) assert.deepStrictEqual(now[k], was[k], k); }
+  tuck(a, id); await calm(srv, a, b); for (const t of [a, b]) assert.deepStrictEqual(tucked(t), ['Maths'], 'and away again');
+};
+cases['Undo right after tucking away, also after a removed session and another message'] = async () => {
+  const { srv, a, b, id } = await two(), button = () => (a.run("$('#toast').className.includes('has-undo') ? $('#toast').innerHTML : ''").match(/<button[^>]*>([^<]*)/) || [])[1];
+  a.run(`removeSession('${lastId(a)}')`); tuck(a, id); assert.strictEqual(button(), 'Undo'); a.run("toast('Saved')"); assert.strictEqual(button(), 'Undo Maths');
+  a.run('undoRemove()'); assert.deepStrictEqual(garden(a), ['Maths']); assert.strictEqual(button(), 'Undo 33m');
+  a.run('undoRemove(); undoRemove()'); assert.strictEqual(mins(a), 333); await calm(srv, a, b); assert.deepStrictEqual(garden(b), ['Maths']); assert.strictEqual(mins(b), 333);
+  // brought back from Settings in the meantime: Undo does not tuck it away again
+  tuck(a, id); back(a, id); a.run('undoRemove()'); assert.deepStrictEqual(garden(a), ['Maths']);
+};
+cases['tucked away on one phone, brought back on the other: both orders, offline in between'] = async () => {
+  for (const order of ['AB', 'BA']) {
+    const { srv, A, B, b, id } = await two();
+    tuck(b, id); await settle(60); let a = await reopen(A); assert.deepStrictEqual(tucked(a), ['Maths']);
+    // B stays behind with the old news and changes the name; A brings it back
+    B.offline(); A.offline(); back(a, id); b.run(`getSubject('${id}').name = 'Maths P2'; saveState()`); await settle();
+    let bb; if (order === 'AB') { a = await reopen(A); bb = await reopen(B); } else { bb = await reopen(B); a = await reopen(A); }
+    await calm(srv, a, bb); for (const t of [a, bb]) { assert.deepStrictEqual(garden(t), ['Maths P2'], order); assert.strictEqual(mins(t), 333); }
+  }
+};
+cases['both do the same at the same moment, or one does more: no flipping back'] = async () => {
+  const { srv, A, B, a, b, id } = await two(); let x = a, y = b;
+  const apart = async (f) => { A.offline(); B.offline(); f(); await settle(); x = await reopen(A); y = await reopen(B); await calm(srv, x, y); };
+  await apart(() => { tuck(x, id); tuck(y, id); }); for (const t of [x, y]) assert.deepStrictEqual(tucked(t), ['Maths'], 'both away');
+  await apart(() => { back(x, id); back(y, id); }); for (const t of [x, y]) assert.deepStrictEqual(garden(t), ['Maths'], 'both back');
+  await apart(() => { tuck(x, id); back(x, id); tuck(y, id); }); for (const t of [x, y]) assert.deepStrictEqual(garden(t), ['Maths'], 'away and back wins from away');
+  // two taps, or another tab was first
+  const t2 = await open(A); await settle(60); back(x, id); x.run('globalThis').__f = () => tuck(t2, id); x.run('confirm = () => { __f(); return true; }'); tuck(x, id); await calm(srv, x, y);
+  assert.deepStrictEqual(tucked(y), ['Maths']);
+};
+cases['the same session removed on two devices: they do not keep writing over each other'] = async () => {
+  const { srv, A, B, a, b } = await two(), x = lastId(a); A.offline(); B.offline(); a.run(`removeSession('${x}')`); await new Promise((r) => setTimeout(r, 5)); b.run(`removeSession('${x}')`);
+  const a2 = await reopen(A), b2 = await reopen(B); await calm(srv, a2, b2); for (const t of [a2, b2]) assert.strictEqual(mins(t), 300);
+};
+cases['the same subject planted anew in the meantime: both trees stay, each with its own hours'] = async () => {
+  const { srv, a, b, id } = await two(); tuck(a, id); await calm(srv, a, b);
+  const again = plant(b, 'Maths'); focus(b, again, 10); back(a, id); await calm(srv, a, b);
+  for (const t of [a, b]) { assert.deepStrictEqual(garden(t), ['Maths', 'Maths']); assert.strictEqual(t.run(`totalMin('${id}')`), 333); assert.strictEqual(t.run(`totalMin('${again}')`), 10); }
+};
+// v8, the version live before this one: it only knows "tucked away", and keeps saying so
+const V8 = require('child_process').execSync('git show d0a7882:study/app.js', { cwd: path.join(__dirname, '..'), maxBuffer: 1e7 }).toString();
+cases['a phone still on v7 or v8 does not undo a bring-back, loses nothing, and follows once updated'] = async () => {
+  for (const code of [V7, V8]) {
+    const { srv, B, a, b, id } = await two(); B.close(); let old = B.open(code); await settle(60); old.run('leafBurst = () => {}');
+    old.run(`archiveSubject('${id}')`); await calm(srv, old, a); assert.deepStrictEqual(tucked(a), ['Maths'], 'its own removal counts');
+    back(a, id); await calm(srv, old, a, old); assert.deepStrictEqual(garden(a), ['Maths']); assert.strictEqual(mins(old), 333);
+    const art = plant(old, 'Art'); focus(old, art, 7); old.run('goalAdj(30)'); await calm(srv, old, a);
+    assert.deepStrictEqual(garden(a), ['Art', 'Maths']); assert.strictEqual(mins(a), 340); assert.strictEqual(a.run('STATE.goalMin'), 570);
+    const now = await reopen(B); await calm(srv, now, a); assert.deepStrictEqual(garden(now), ['Art', 'Maths']);
+    tuck(now, id); await calm(srv, now, a); assert.deepStrictEqual(tucked(a), ['Maths']);
+  }
+};
+cases['random taps on three devices, one starting on v8: nothing is ever lost and all agree'] = async () => {
+  for (let seed = Number(process.env.FROM || 1), end = seed + Number(process.env.SEEDS || 60); seed < end; seed++) {
+    let r = seed * 7919; const rnd = (n) => { r = (r * 1103515245 + 12345) % 2147483648; return Math.floor((r / 2147483648) * n); };
+    const srv = server(), ps = ['A', 'B', 'C'].map((n) => phone(srv, n)), tabs = [], code = [APP, APP, V8], trace = [];
+    const start = async (i) => { ps[i].close(); tabs[i] = ps[i].open(code[i]); tabs[i].run('leafBurst = () => {}'); await settle(rnd(20)); };
+    for (const i of [0, 1, 2]) { await start(i); await settle(40); }
+    const planted = new Set(), away = new Set(), returned = new Set(), done = new Map(), gone = new Set();
+    for (let k = 0; k < 40; k++) {
+      const i = rnd(3), t = tabs[i], what = ['plant', 'tuck', 'tuck', 'back', 'back', 'undo', 'focus', 'focus', 'remove', 'rename', 'off', 'on', 'read', 'restart', 'update'][rnd(15)];
+      const all = j(t.run('STATE.subjects')), one = all.length && all[rnd(all.length)].id; trace.push('ABC'[i] + ':' + what);
+      const out = one && t.run(t.run('typeof isTucked') === 'function' ? `isTucked(getSubject('${one}'))` : `!!getSubject('${one}').archived`);
+      if (what === 'plant' && planted.size < 5) planted.add(plant(t, 'S' + planted.size));
+      if (what === 'tuck' && one && !out) { tuck(t, one); away.add(one); }
+      if (what === 'back' && one && out && code[i] === APP) { back(t, one); returned.add(one); }
+      if (what === 'undo') { const u = j(t.run('UNDO')).pop(); t.run('undoRemove()'); if (u && u.row) done.set(lastId(t), u.row.minutes); if (u && u.tucked) returned.add(u.tucked); }
+      if (what === 'focus' && one && !out) { focus(t, one, 1 + rnd(50)); done.set(lastId(t), j(t.run('SESSIONS')).pop().minutes); }
+      if (what === 'remove') { const s = j(t.run('SESSIONS')); if (s.length) { const x = s[rnd(s.length)].id; t.run(`removeSession('${x}')`); gone.add(x); } }
+      if (what === 'rename' && one) t.run(`getSubject('${one}').name += '+'; saveState()`);
+      if (what === 'off') ps[i].offline(); if (what === 'on') ps[i].reconnect(); if (what === 'read') t.run('pull()');
+      if (what === 'restart') await start(i); if (what === 'update') { code[i] = APP; await start(i); }
+      await settle(rnd(25));
+    }
+    for (const i of [0, 1, 2]) { code[i] = APP; ps[i].online = true; await start(i); await settle(60); } // all updated in the end
+    const why = `seed ${seed}: ${trace.join(' ')}`;
+    try { await calm(srv, ...tabs); } catch (e) { throw new Error(e.message.replace(/\s+/g, ' ') + ' ' + why); }
+    const want = [...done.keys()].filter((id) => !gone.has(id)).sort(), first = j(tabs[0].run('[subjects().map(s => s.id).sort(), tuckedAway().map(s => s.id).sort()]'));
+    for (const t of tabs) {
+      assert.deepStrictEqual(j(t.run('SESSIONS.map(s => s.id)')).sort(), want, why); for (const [id, m] of done) if (!gone.has(id)) assert.strictEqual(t.run(`SESSIONS.find(s => s.id === '${id}').minutes`), m, why);
+      assert.deepStrictEqual(j(t.run('STATE.subjects.map(s => s.id)')).sort(), [...planted].sort(), why); assert.deepStrictEqual(j(t.run('[subjects().map(s => s.id).sort(), tuckedAway().map(s => s.id).sort()]')), first, why);
+      assert.strictEqual(t.run('PENDING.length + FAILED.length'), 0, why);
+    }
+    for (const id of planted) { if (!away.has(id)) assert(first[0].includes(id), why + ' never removed'); else if (!returned.has(id)) assert(first[1].includes(id), why + ' never brought back'); }
+    for (const id of first[1]) back(tabs[seed % 3], id); await calm(srv, ...tabs);
+    for (const t of tabs) assert.strictEqual(t.run('subjects().length'), planted.size, why + ' everything can come back'); ps.forEach((p) => p.close());
+  }
+};
 cases['every session can be reached to remove it, not only the newest six'] = async () => {
   const A = phone(server(), 'A'), a = await open(A), id = plant(a, 'Maths'); for (let i = 1; i < 10; i++) focus(a, id, i);
   const n = () => (a.run(`viewSubject('${id}')`).match(/removeSession\(/g) || []).length;
@@ -334,7 +441,7 @@ cases['a date of another year says so'] = async () => {
 /* run */
 (async () => {
   let bad = 0;
-  for (const [name, fn] of Object.entries(cases)) {
+  for (const [name, fn] of Object.entries(cases).filter(([n]) => !process.env.ONLY || n.includes(process.env.ONLY))) {
     try { await fn(); console.log('ok  ', name); } catch (e) { bad++; console.log('FAIL', name, '-', String(e.message).split('\n')[0]); }
   }
   console.log(bad ? `FAILED (${bad})` : `PASS (${Object.keys(cases).length} cases)`);
