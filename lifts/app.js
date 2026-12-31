@@ -363,6 +363,13 @@ function keepDraft(el) {
   const key = el && el.dataset && el.dataset.draft; if (!key) return;
   const all = drafts();
   if (!el.value.trim() || (el.type === 'date' && el.value === todayISO())) delete all[key]; else all[key] = { v: el.value, at: Date.now() };
+  // the page of one exercise: the date kept is the one on the screen next to it, and goes when nothing typed is left
+  const [field, exId] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)], day = `d:${exId}`;
+  if (['w', 'm', 's'].includes(field)) {
+    const box = document.querySelector(`#app [data-draft="${day}"]`), on = box && box.value;
+    if (!['w', 'm', 's'].some((f) => all[`${f}:${exId}`]) || on === todayISO()) delete all[day];
+    else if (on) all[day] = { v: on, at: Date.now() };
+  }
   save(LS.drafts, all);
 }
 function dropDrafts(exId) { save(LS.drafts, Object.fromEntries(Object.entries(drafts()).filter(([k]) => k.slice(k.indexOf(':') + 1) !== exId))); }
