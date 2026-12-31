@@ -65,6 +65,7 @@ const fmtDate = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-')
 const fmtDateFull = (iso) => { const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number); return `${d} ${MONTHS[m - 1]} ${y}`; };
 const fmtW = (w) => (Number(w) === 0 ? 'BW' : String(Number(w)) + 'kg'); // 0 = bodyweight / empty bar
 const parseW = (s) => parseFloat(String(s).replace(',', '.'));
+const parseCount = (s) => parseInt(String(s).replace(/[\s.,]/g, ''), 10); // "1 500" and "1,500" are 1500, not 1
 
 function mondayOf(date) {
   const d = new Date(date); d.setHours(0, 0, 0, 0);
@@ -983,8 +984,8 @@ function quickLog(exId) {
   render();
 }
 function quickCardio(exId) {
-  const min = parseInt(($(`#qlm-${CSS.escape(exId)}`).value || '').trim(), 10);
-  const steps = parseInt(($(`#qls-${CSS.escape(exId)}`).value || '').trim(), 10);
+  const min = Math.round(parseW($(`#qlm-${CSS.escape(exId)}`).value));
+  const steps = parseCount($(`#qls-${CSS.escape(exId)}`).value);
   if (!Number.isFinite(min) || min <= 0) { toast('Pop in the minutes first 😊'); return; }
   if (!Number.isFinite(steps) || steps < 0) { toast('And the steps 😊'); return; }
   const isPR = addCardioLog(exId, min, steps, todayISO());
@@ -1081,8 +1082,8 @@ function viewCardioExercise(d, e) {
   </div>`;
 }
 function fullCardio(dayId, exId) {
-  const min = parseInt(($('#cmin').value || '').trim(), 10);
-  const steps = parseInt(($('#csteps').value || '').trim(), 10);
+  const min = Math.round(parseW($('#cmin').value));
+  const steps = parseCount($('#csteps').value);
   const date = $('#cd').value || todayISO();
   if (!Number.isFinite(min) || min <= 0) { toast('Pop in the minutes first 😊'); return; }
   if (!Number.isFinite(steps) || steps < 0) { toast('And the steps 😊'); return; }

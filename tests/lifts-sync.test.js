@@ -155,6 +155,13 @@ cases['use: more than 1000 lifts all reach the phone'] = async () => {
   const A = phone(srv, 'A'), t = A.open(); await settle(60);
   assert.strictEqual(t.run('LOGS.length'), 2300);
 };
+cases['use: steps typed as 1 500 or 1,500 are 1500'] = async () => {
+  const A = phone(server(), 'A'), t = A.open(); await settle();
+  for (const [min, steps] of [['25', '1500'], ['25', '1 500'], ['25,4', '1,500'], ['25', '1\u00a0500']]) {
+    t.run(`confetti = () => {}; $('#cmin').value = '${min}'; $('#csteps').value = '${steps}'; $('#cd').value = '2026-12-30'; fullCardio('thu', 'x')`);
+    assert.strictEqual(t.run('LOGS[LOGS.length - 1].note'), '{"min":25,"steps":1500}', steps);
+  }
+};
 cases['use: Start again on the same day carries on; starting another day keeps the first'] = async () => {
   const A = phone(server(), 'A'), t = A.open(); await settle();
   tick(t, 'mon', 2); t.run("startSession('mon')");
