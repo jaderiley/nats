@@ -1049,6 +1049,7 @@ function fullLog(dayId, exId) {
   const w = parseW($('#lw').value);
   const date = $('#ld').value || todayISO();
   if (!Number.isFinite(w) || w < 0) { toast('Pop in a weight first 😊'); return; }
+  if (date > todayISO()) { toast('That date is still to come. Check the year 😊'); return; }
   const isPR = addLog(exId, w, null, date);
   if (isPR && w > 0) { confetti(); toast(`New PR — ${fmtW(w)}! 🎉`); } else toast(`Logged ${fmtW(w)} ✓`);
   render();
@@ -1087,6 +1088,7 @@ function fullCardio(dayId, exId) {
   const date = $('#cd').value || todayISO();
   if (!Number.isFinite(min) || min <= 0) { toast('Pop in the minutes first 😊'); return; }
   if (!Number.isFinite(steps) || steps < 0) { toast('And the steps 😊'); return; }
+  if (date > todayISO()) { toast('That date is still to come. Check the year 😊'); return; }
   const isPR = addCardioLog(exId, min, steps, date);
   const pace = fmtPace(steps / min);
   if (isPR) { confetti(); toast(`New best pace — ${pace}! 🎉`); } else toast(`Logged ${pace} ✓`);
