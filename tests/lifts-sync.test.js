@@ -11,7 +11,7 @@ const OLD = execSync('git show 82f2e39:lifts/app.js', { cwd: root, maxBuffer: 1e
 const j = (v) => JSON.parse(JSON.stringify(v));
 
 function server() {
-  const s = { plan: null, logs: new Map(), sessions: new Map(), hook: null, writes: [] };
+  const s = { plan: null, study_state: null, logs: new Map(), sessions: new Map(), study_sessions: new Map(), hook: null, writes: [] };
   const pg = (iso) => new Date(iso).toISOString().replace('Z', '+00:00');
   // jsonb does not keep key order
   const jsonb = (v) => (Array.isArray(v) ? v.map(jsonb) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().reverse().map((k) => [k, jsonb(v[k])])) : v);
@@ -20,17 +20,17 @@ function server() {
     if (table === 'nats_ok') return [200, true];
     const id = (u.searchParams.get('id') || '').replace('eq.', '');
     if (method !== 'GET') s.writes.push(`${method} ${table}`);
-    if (table === 'plan') {
-      if (method === 'GET') return [200, s.plan ? [j(s.plan)] : []];
+    if (table === 'plan' || table === 'study_state') { // one row each
+      if (method === 'GET') return [200, s[table] ? [j(s[table])] : []];
       if (method === 'PATCH') {
         const want = (u.searchParams.get('updated_at') || '').replace('eq.', '');
-        if (!s.plan || Date.parse(want) !== Date.parse(s.plan.updated_at)) return [200, []];
-        s.plan = { data: jsonb(body.data), updated_at: pg(body.updated_at) };
-        return [200, [j(s.plan)]];
+        if (!s[table] || Date.parse(want) !== Date.parse(s[table].updated_at)) return [200, []];
+        s[table] = { data: jsonb(body.data), updated_at: pg(body.updated_at) };
+        return [200, [j(s[table])]];
       }
-      if (s.plan && prefer.includes('ignore-duplicates')) return [201, []];
-      s.plan = { data: jsonb(body[0].data), updated_at: pg(body[0].updated_at) };
-      return [201, [j(s.plan)]];
+      if (s[table] && prefer.includes('ignore-duplicates')) return [201, []];
+      s[table] = { data: jsonb(body[0].data), updated_at: pg(body[0].updated_at) };
+      return [201, [j(s[table])]];
     }
     if (method === 'GET') { // like the real one: never more than 1000 rows
       const gt = (u.searchParams.get('id') || '').replace(/^gt\./, '');
@@ -467,7 +467,8 @@ async function random(seed) {
   }
 }
 
-(async () => {
+if (require.main !== module) module.exports = { server, phone, settle };
+else (async () => {
   let bad = 0;
   for (const [name, fn] of Object.entries(cases)) {
     try { await fn(); console.log('ok  ', name); } catch (e) { bad++; console.log('FAIL', name, '-', String(e.message).split('\n')[0]); }

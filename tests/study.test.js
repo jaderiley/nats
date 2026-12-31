@@ -1,0 +1,60 @@
+/* Study, replayed on the fake phones and cloud of lifts-sync.test.js.
+   Run: node tests/study.test.js  (APP=<old app.js> shows the cases failing) */
+'use strict';
+const fs = require('fs'), path = require('path'), assert = require('assert');
+const { server, phone, settle } = require('./lifts-sync.test.js');
+const APP = fs.readFileSync(process.env.APP || path.join(__dirname, '..', 'study', 'app.js'), 'utf8');
+const j = (v) => JSON.parse(JSON.stringify(v));
+const open = async (p) => { const t = p.open(APP); await settle(); t.run('leafBurst = () => {}'); return t; };
+const plant = (t, name) => { t.run(`$('#plant-name').value = ${JSON.stringify(name)}; plantGo()`); return t.run('STATE.subjects[STATE.subjects.length - 1].id'); };
+const garden = (t) => j(t.run('subjects().map(s => s.name)')).sort();
+const cloud = (srv) => srv.study_state.data.subjects.filter((s) => !s.archived).map((s) => s.name).sort();
+const reopen = async (p) => { p.close(); p.online = true; const t = await open(p); await settle(60); return t; };
+// a focus session of so many minutes, started now
+const focus = (t, id, min) => t.run(`startFocus('${id}'); ACTIVE.accumMs = ${min * 60e3}; finishFocus()`);
+const cases = {};
+
+cases['a new phone whose first read failed does not replace the garden in the cloud'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), a = await open(A);
+  plant(a, 'Anatomy'); plant(a, 'Maths'); a.run('goalAdj(-60)'); await settle();
+  const B = phone(srv, 'B'); B.online = false; const b = await open(B);
+  plant(b, 'History'); await settle();
+  const b2 = await reopen(B), a2 = await reopen(A);
+  for (const g of [cloud(srv), garden(b2), garden(a2)]) assert.deepStrictEqual(g, ['Anatomy', 'History', 'Maths']);
+  assert.strictEqual(b2.run('STATE.goalMin'), 480, 'her goal stays');
+};
+cases['phone and laptop both change the garden offline: every change is kept'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = await open(A);
+  const maths = plant(a, 'Maths'), psych = plant(a, 'Psych'); await settle();
+  const b = await open(B);
+  A.offline(); B.offline();
+  plant(a, 'Art'); a.run(`$('#edit-name').value = 'Maths P2'; saveSubjectEdit('${maths}')`);
+  plant(b, 'Biology'); b.run(`archiveSubject('${psych}')`); b.run('goalAdj(30)'); await settle();
+  await reopen(A); await reopen(B); const a2 = await reopen(A), b2 = await reopen(B);
+  for (const g of [cloud(srv), garden(a2), garden(b2)]) assert.deepStrictEqual(g, ['Art', 'Biology', 'Maths P2']);
+  for (const t of [a2, b2]) { assert.strictEqual(t.run('STATE.goalMin'), 570); assert.strictEqual(t.run('PENDING.length'), 0); }
+};
+cases['two devices saving at the same moment: neither is lost'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), B = phone(srv, 'B'), a = await open(A), b = await open(B);
+  plant(a, 'Art'); plant(b, 'Biology'); await settle(80);
+  assert.deepStrictEqual(cloud(srv), ['Art', 'Biology']);
+};
+cases['a change made while a save is in the air is not lost, and nothing is sent twice for nothing'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), a = await open(A);
+  let go; const gate = new Promise((r) => { go = r; });
+  srv.hook = ({ method, url }) => (method !== 'GET' && url.includes('study_state') ? { before: gate } : {});
+  plant(a, 'Art'); await settle(); plant(a, 'Biology'); go(); srv.hook = null; await settle(80);
+  assert.deepStrictEqual(cloud(srv), ['Art', 'Biology']); assert.strictEqual(a.run('PENDING.length'), 0);
+  const n = srv.writes.length; a.run('pull()'); await settle(); await reopen(A);
+  assert.strictEqual(srv.writes.length, n);
+};
+
+/* run */
+(async () => {
+  let bad = 0;
+  for (const [name, fn] of Object.entries(cases)) {
+    try { await fn(); console.log('ok  ', name); } catch (e) { bad++; console.log('FAIL', name, '-', String(e.message).split('\n')[0]); }
+  }
+  console.log(bad ? `FAILED (${bad})` : `PASS (${Object.keys(cases).length} cases)`);
+  process.exit(bad ? 1 : 0);
+})();

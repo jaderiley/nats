@@ -8,7 +8,7 @@
 /* ── config (same Supabase project as Nats Lifts, own tables) ── */
 const SB_URL = 'https://vvwcoixzelxabsoopfgi.supabase.co';
 const SB_KEY = 'sb_publishable_medZIxUFr1VOZMti1HUybQ_u4aWIRfl';
-const LS = { state: 'ns_state', sessions: 'ns_sessions', pending: 'ns_pending', active: 'ns_active', synced: 'ns_last_sync', celebrated: 'ns_goal_day', failed: 'ns_failed' };
+const LS = { state: 'ns_state', sessions: 'ns_sessions', pending: 'ns_pending', active: 'ns_active', synced: 'ns_last_sync', celebrated: 'ns_goal_day', failed: 'ns_failed', base: 'ns_base' };
 
 /* ── tiny helpers ── */
 const $ = (sel) => document.querySelector(sel);
@@ -46,7 +46,8 @@ const load = (k, fb) => { try { const v = JSON.parse(localStorage.getItem(k)); r
 const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
 function defaultState() {
-  return { updatedAt: new Date().toISOString(), goalMin: 540, strict: true, subjects: [] };
+  // stamped 1970: an untouched start never beats the garden in the cloud
+  return { updatedAt: '1970-01-01T00:00:00.000Z', goalMin: 540, strict: true, subjects: [] };
 }
 
 let STATE = load(LS.state, null) || defaultState();
@@ -311,8 +312,51 @@ async function sbAll(table) {
    month.) Permanent failures get quarantined here instead, and surfaced. */
 const isPermanent = (e) => e && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
 
+/* The garden is one row in the cloud, shared by every device. What is there is folded
+   into ours before we write, and we only write over the row we just read. A subject is
+   never deleted, only tucked away, so all of them stay. BASE = the row as last seen. */
+const canon = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((n) => [n, x[n]])) : x)); // the database reorders keys
+const sameGarden = (a, b) => canon({ ...a, updatedAt: 0 }) === canon({ ...b, updatedAt: 0 });
+function mergeState(base, mine, theirs, mineNewer) {
+  // whoever changed it wins; if both did, the newer
+  const pick = (b, m, t) => (t === undefined || t === b ? m : m === undefined || m === b || !mineNewer ? t : m);
+  const find = (s, id) => s.subjects.find((x) => x.id === id);
+  const ids = new Set([...theirs.subjects, ...mine.subjects].map((s) => s.id));
+  return { ...mine, goalMin: pick(base.goalMin, mine.goalMin, theirs.goalMin), strict: pick(base.strict, mine.strict, theirs.strict),
+    subjects: [...ids].map((id) => {
+      const m = find(mine, id), t = find(theirs, id);
+      if (!m || !t) return m || t;
+      const s = { ...t, name: pick((find(base, id) || {}).name, m.name, t.name) };
+      if (m.archived) s.archived = true;
+      return s;
+    }) };
+}
+// true = ours has something the cloud does not
+function foldState(row) {
+  if (!row || !row.data || !row.data.subjects) return true;
+  const theirs = row.data, next = mergeState(load(LS.base, null) || defaultState(), STATE, theirs, Date.parse(STATE.updatedAt) > Date.parse(row.updated_at));
+  const ahead = !sameGarden(next, theirs);
+  STATE = ahead ? next : theirs;
+  save(LS.state, STATE); save(LS.base, theirs);
+  return ahead;
+}
+const readState = async () => ((await sb('study_state?id=eq.1&select=data,updated_at')) || [])[0];
+async function pushState() {
+  for (let i = 0; i < 4; i++) {
+    const row = await readState();
+    if (!foldState(row)) return;
+    STATE.updatedAt = new Date(Math.max(Date.now(), row ? Date.parse(row.updated_at) + 1 : 0)).toISOString(); save(LS.state, STATE);
+    const data = JSON.parse(JSON.stringify(STATE)), body = { data, updated_at: data.updatedAt };
+    const wrote = row
+      ? await sb(`study_state?id=eq.1&updated_at=eq.${encodeURIComponent(row.updated_at)}`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(body) })
+      : await sb('study_state', { method: 'POST', headers: { Prefer: 'return=representation,resolution=ignore-duplicates' }, body: JSON.stringify([{ id: 1, ...body }]) });
+    if (wrote && wrote.length) { save(LS.base, data); return; }
+  }
+  const e = new Error('another device kept writing first'); e.status = 0; throw e; // stays queued
+}
+
 function pushOp(op) {
-  if (op.t === 'state') return sb('study_state', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([{ id: 1, data: STATE, updated_at: STATE.updatedAt }]) });
+  if (op.t === 'state') return pushState();
   if (op.t === 'session') return sb('study_sessions', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([op.row]) });
   if (op.t === 'delsession') return sb(`study_sessions?id=eq.${op.id}`, { method: 'DELETE' });
   return Promise.resolve();
@@ -366,15 +410,11 @@ async function retrySync() {
 
 async function pull() {
   try {
-    const [stateRows, sesRows] = await Promise.all([
-      sb('study_state?id=eq.1&select=data,updated_at'),
+    const [stateRow, sesRows] = await Promise.all([
+      readState(),
       sbAll('study_sessions'),
     ]);
-    const stateQueued = PENDING.some((p) => p.t === 'state');
-    if (stateRows && stateRows.length && !stateQueued) {
-      const remote = stateRows[0];
-      if (!STATE.subjects.length || (remote.updated_at || '') > (STATE.updatedAt || '')) { STATE = remote.data; save(LS.state, STATE); }
-    }
+    if (stateRow && foldState(stateRow) && !PENDING.some((p) => p.t === 'state')) PENDING.push({ t: 'state' });
     const delIds = new Set(PENDING.filter((p) => p.t === 'delsession').map((p) => p.id));
     const pendingAddIds = new Set(PENDING.filter((p) => p.t === 'session').map((p) => p.row.id));
     const rows = sesRows || [];
