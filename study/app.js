@@ -74,6 +74,8 @@ function saveState() {
    Its id stays noted on the subject {id: when}, so no device puts it back. On the subject,
    because the version before this one keeps what it doesn't know there, and nowhere else. */
 const removedIds = () => new Set(STATE.subjects.flatMap((s) => Object.keys(s.removed || {})));
+// a delete waits until its note is in the garden as the cloud last had it
+const noted = (id) => ((load(LS.base, null) || {}).subjects || []).some((s) => (s.removed || {})[id]);
 function dropQueued(gone) {
   const isIt = (p) => p && p.t === 'session' && gone.has(p.row.id);
   PENDING = PENDING.filter((p) => !isIt(p));
@@ -92,7 +94,7 @@ function removeSession(id) {
   subj.removed = { ...subj.removed, [id]: new Date().toISOString() };
   SESSIONS = SESSIONS.filter((s) => s.id !== id); dropQueued(new Set([id]));
   REMOVED = row;
-  saveState(); // the note goes up first, then the delete
+  saveState();
   PENDING.push({ t: 'delsession', id }); save(LS.pending, PENDING);
   render();
   toast(`Removed ${fmtDur(row.minutes)} 🍂`, 'undoRemove()');
@@ -421,8 +423,8 @@ async function flush() {
   flushing = true;
   setSync('pending');
   try {
-    while (PENDING.length) {
-      const op = PENDING[0], key = opKey(op);
+    for (let op; (op = PENDING.find((p) => p.t !== 'delsession' || noted(p.id)));) {
+      const key = opKey(op);
       try {
         await pushOp(op);
       } catch (e) {
@@ -437,7 +439,7 @@ async function flush() {
       PENDING = PENDING.filter((p) => opKey(p) !== key);
       save(LS.pending, PENDING);
     }
-    if (!FAILED.length) save(LS.synced, new Date().toISOString());
+    if (!FAILED.length && !PENDING.length) save(LS.synced, new Date().toISOString());
   } catch {
     /* transient — the queue is intact and will be retried */
   } finally { flushing = false; setSync(syncState()); }
