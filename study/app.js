@@ -79,6 +79,12 @@ function dropQueued(gone) {
   PENDING = PENDING.filter((p) => !isIt(p));
   if (FAILED.some((f) => isIt(f.op))) { FAILED = FAILED.filter((f) => !isIt(f.op)); save(LS.failed, FAILED); }
 }
+// the id of a session put back follows from the old one: Undo on two devices makes one row, not two
+function nextId(id) {
+  const gone = removedIds();
+  do id = /[0-9a-f]{8}$/.test(id) ? id.slice(0, -8) + ((parseInt(id.slice(-8), 16) + 1) % 2 ** 32).toString(16).padStart(8, '0') : id + '-00000001'; while (gone.has(id));
+  return id;
+}
 let REMOVED = null; // the last one taken out, for Undo
 function removeSession(id) {
   const row = SESSIONS.find((s) => s.id === id), subj = row && getSubject(row.subject_id);
@@ -93,8 +99,8 @@ function removeSession(id) {
 }
 function undoRemove() {
   if (!REMOVED) return;
-  const row = { ...REMOVED, id: uuid() }; REMOVED = null; // a new id: the old one stays removed everywhere
-  SESSIONS.push(row); PENDING.push({ t: 'session', row });
+  const row = { ...REMOVED, id: nextId(REMOVED.id) }; REMOVED = null; // a new id: the old one stays removed everywhere
+  if (!SESSIONS.some((s) => s.id === row.id)) { SESSIONS.push(row); PENDING.push({ t: 'session', row }); } // else the other device put it back already
   persistAll(); flush(); render();
   toast(`+${fmtDur(row.minutes)} is back 🌿`);
 }
