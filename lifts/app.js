@@ -443,6 +443,18 @@ async function sb(path, opts = {}) {
   } finally { clearTimeout(timer); }
 }
 
+// the cloud answers with at most 1000 rows at a time, so ask until there are no more
+async function sbAll(table) {
+  const all = [];
+  for (let last = null; ;) {
+    const page = (await sb(`${table}?select=*&order=id&limit=1000${last === null ? '' : `&id=gt.${encodeURIComponent(last)}`}`)) || [];
+    all.push(...page);
+    const end = page.length ? page[page.length - 1].id : null;
+    if (page.length < 1000 || end === last) return all;
+    last = end;
+  }
+}
+
 /* A 4xx (other than a timeout or a rate-limit) means the cloud will NEVER accept
    this exact row. Retrying it forever head-of-line blocks everything queued behind
    it — which is exactly what happened between 2026-07-17 and 2026-08-11: one cardio
@@ -581,7 +593,7 @@ async function syncRound() {
   let planRows, logRows, sesRows;
   try {
     // rows first, plan second: a row already gone always has its tombstone by then
-    [logRows, sesRows] = await Promise.all([sb('logs?select=*'), sb('sessions?select=*')]);
+    [logRows, sesRows] = await Promise.all([sbAll('logs'), sbAll('sessions')]);
     planRows = await sb('plan?id=eq.1&select=data,updated_at');
   } catch (e) { READ_FAILED = true; throw e; }
   READ_FAILED = false; LAST_READ = Date.now();

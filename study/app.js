@@ -293,6 +293,18 @@ async function sb(path, opts = {}) {
   return text ? JSON.parse(text) : null;
 }
 
+// the cloud answers with at most 1000 rows at a time, so ask until there are no more
+async function sbAll(table) {
+  const all = [];
+  for (let last = null; ;) {
+    const page = (await sb(`${table}?select=*&order=id&limit=1000${last === null ? '' : `&id=gt.${encodeURIComponent(last)}`}`)) || [];
+    all.push(...page);
+    const end = page.length ? page[page.length - 1].id : null;
+    if (page.length < 1000 || end === last) return all;
+    last = end;
+  }
+}
+
 /* A 4xx (other than a timeout or a rate-limit) means the cloud will NEVER accept
    this exact row, so retrying it forever head-of-line blocks every session queued
    behind it. (That is precisely how Nats Lifts silently stopped syncing for a
@@ -356,7 +368,7 @@ async function pull() {
   try {
     const [stateRows, sesRows] = await Promise.all([
       sb('study_state?id=eq.1&select=data,updated_at'),
-      sb('study_sessions?select=*'),
+      sbAll('study_sessions'),
     ]);
     const stateQueued = PENDING.some((p) => p.t === 'state');
     if (stateRows && stateRows.length && !stateQueued) {

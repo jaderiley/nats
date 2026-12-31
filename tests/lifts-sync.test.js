@@ -32,7 +32,12 @@ function server() {
       s.plan = { data: jsonb(body[0].data), updated_at: pg(body[0].updated_at) };
       return [201, [j(s.plan)]];
     }
-    if (method === 'GET') return [200, j([...s[table].values()])];
+    if (method === 'GET') { // like the real one: never more than 1000 rows
+      const gt = (u.searchParams.get('id') || '').replace(/^gt\./, '');
+      let rows = [...s[table].values()].filter((r) => !gt || r.id > gt);
+      if (u.searchParams.get('order')) rows.sort((a, b) => (a.id < b.id ? -1 : 1));
+      return [200, j(rows.slice(0, 1000))];
+    }
     if (method === 'DELETE') { s[table].delete(id); return [204, null]; }
     body.forEach((r) => s[table].set(r.id, j(r)));
     return [201, null];
@@ -143,6 +148,12 @@ cases['use: the back button after Finish starts no second workout'] = async () =
   t.run("location.hash = '#session/thu'; render()");
   assert(!A.store.has('nl_active'), 'no workout in progress');
   assert.strictEqual(t.run('location.hash'), '#day/thu');
+};
+cases['use: more than 1000 lifts all reach the phone'] = async () => {
+  const srv = server();
+  for (let i = 0; i < 2300; i++) srv.logs.set('r' + i, { id: 'r' + i, exercise_id: 'leg-press', logged_at: '2026-12-01', weight: 20, note: null, created_at: '' });
+  const A = phone(srv, 'A'), t = A.open(); await settle(60);
+  assert.strictEqual(t.run('LOGS.length'), 2300);
 };
 cases['use: Start again on the same day carries on; starting another day keeps the first'] = async () => {
   const A = phone(server(), 'A'), t = A.open(); await settle();

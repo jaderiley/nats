@@ -1,6 +1,7 @@
 /* Nats Study service worker — offline shell cache.
    Bump VERSION whenever app files change so phones pick up the update. */
-const VERSION = 'v6'; // v6: week strip drawn right on empty days; a slow cloud no longer wipes a name being typed
+const VERSION = 'v7'; // v7: two devices or tabs no longer overwrite each other, honest timer after a dead battery, opens on a bad signal
+// prev // v6: week strip drawn right on empty days; a slow cloud no longer wipes a name being typed
 // prev // v5: an update clears only this app's own old offline copy
 // prev // v4: device key lock; the database now checks it
 // prev // v3: flush on boot (queued sessions were stranded), sync warning + backup export, last-7-days strip
