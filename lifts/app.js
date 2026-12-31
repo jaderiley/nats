@@ -7,7 +7,7 @@
 /* ── config ── */
 const SB_URL = 'https://vvwcoixzelxabsoopfgi.supabase.co';
 const SB_KEY = 'sb_publishable_medZIxUFr1VOZMti1HUybQ_u4aWIRfl';
-const LS = { plan: 'nl_plan', logs: 'nl_logs', sessions: 'nl_sessions', pending: 'nl_pending', active: 'nl_active', synced: 'nl_last_sync', failed: 'nl_failed', base: 'nl_plan_base', deleted: 'nl_deleted', conflicts: 'nl_conflicts', device: 'nl_device' };
+const LS = { plan: 'nl_plan', logs: 'nl_logs', sessions: 'nl_sessions', pending: 'nl_pending', active: 'nl_active', synced: 'nl_last_sync', failed: 'nl_failed', base: 'nl_plan_base', deleted: 'nl_deleted', conflicts: 'nl_conflicts', device: 'nl_device', ticks: 'nl_ticks' };
 
 /* ── default plan (Monday is Nats' real list; Tue–Fri are sensible
       starters — everything is editable in the app) ── */
@@ -408,6 +408,31 @@ function addSession(dayId, done, at) {
   persistRows(); flush();
   return row;
 }
+// One workout per day and date: going back to it adds to it. Which exercises were ticked is
+// kept on this phone only; without that (another device did it) the larger number stays.
+function todaysWorkout(dayId, at) {
+  const on = (t) => todayISO(new Date(t));
+  const row = SESSIONS.find((s) => s.day_id === dayId && on(s.completed_at) === on(at));
+  const t = row && load(LS.ticks, {})[row.id];
+  return { row, ticks: t && t.length === row.exercises_done ? t : null };
+}
+function saveWorkout(a, at) {
+  reloadRows();
+  const { row: old, ticks } = todaysWorkout(a.dayId, at);
+  const done = old && !(ticks && a.sid === old.id) ? [...new Set([...(ticks || []), ...a.done])] : a.done;
+  let row;
+  if (old) {
+    row = { ...old, exercises_done: ticks ? done.length : Math.max(old.exercises_done || 0, done.length),
+      completed_at: new Date(Math.max(ts(old.completed_at), at)).toISOString() };
+    const isIt = (p) => p && p.t === 'session' && p.row.id === row.id;
+    SESSIONS = SESSIONS.map((s) => (s.id === row.id ? row : s));
+    PENDING = PENDING.filter((p) => !isIt(p)).concat([{ t: 'session', row }]);
+    FAILED = FAILED.filter((f) => !isIt(f.op));
+    persistRows(); flush();
+  } else row = addSession(a.dayId, done.length, at);
+  if (row.exercises_done === done.length) save(LS.ticks, Object.fromEntries(Object.entries(load(LS.ticks, {})).filter(([id]) => id !== row.id).slice(-9).concat([[row.id, done]])));
+  return row;
+}
 function deleteSession(id) { remove(id, 'delsession'); }
 
 /* ── sync engine (Supabase PostgREST, no SDK) ── */
@@ -485,7 +510,7 @@ const unsent = (row) => Object.keys(DELETED).filter((id) => !((row && row.data &
 
 function mergeRows(local, remote, kind) {
   const delKind = kind === 'log' ? 'dellog' : 'delsession';
-  const waiting = PENDING.concat(FAILED.map((f) => f.op)).filter((p) => p && p.t === kind).map((p) => p.row);
+  const waiting = FAILED.map((f) => f.op).concat(PENDING).filter((p) => p && p.t === kind).map((p) => p.row);
   const rows = remote || [];
   // SAFETY: an empty cloud table against a phone full of history is never
   // "she deleted everything" — it's a rotated key, a wiped table, or a
@@ -499,7 +524,7 @@ function mergeRows(local, remote, kind) {
   }
   const map = new Map();
   rows.forEach((r) => map.set(r.id, r));
-  waiting.forEach((r) => { if (!map.has(r.id)) map.set(r.id, r); });
+  waiting.forEach((r) => map.set(r.id, r)); // not up yet, so newer than what the cloud has
   // a row someone removed but an old retry put back: take it out again
   rows.forEach((r) => { if (DELETED[r.id] && !PENDING.some((p) => p.t === delKind && p.id === r.id)) PENDING.push({ t: delKind, id: r.id }); });
   return [...map.values()].filter((r) => !DELETED[r.id]);
@@ -623,7 +648,8 @@ async function syncRound() {
       if (!isPermanent(e)) throw e; // transient (offline, 5xx) — keep the queue, retry later
       reloadRows(); quarantine(op, e);
     }
-    PENDING = PENDING.filter((p) => opKey(p) !== key);
+    // the same workout with more ticks may have been queued meanwhile: that one still has to go
+    PENDING = PENDING.filter((p) => opKey(p) !== key || canon(p) !== canon(op));
     save(LS.pending, PENDING);
   }
   reloadRows();
@@ -893,8 +919,8 @@ const saveActive = () => { ACTIVE.lastAt = Date.now(); save(LS.active, ACTIVE); 
 // ticked but never finished: it still happened, so count it for when she did it
 function bankActive() {
   const a = ACTIVE; ACTIVE = null;
-  if (a && a.done && a.done.length) {
-    addSession(a.dayId, a.done.length, a.lastAt || a.startedAt);
+  if (a && a.done && a.done.length && (a.lastAt || !a.sid)) { // sid without lastAt: reopened, nothing touched
+    saveWorkout(a, a.lastAt || a.startedAt);
     const d = getDay(a.dayId);
     toast(`Saved your ${d ? d.label + ' ' : ''}workout ✓`);
   }
@@ -904,7 +930,8 @@ function startSession(dayId) {
   ACTIVE = load(LS.active, null);
   if (!ACTIVE || ACTIVE.dayId !== dayId || isStale(ACTIVE)) { // else: carry on, ticks and all
     bankActive();
-    ACTIVE = { dayId, startedAt: Date.now(), done: [] };
+    const { row, ticks } = todaysWorkout(dayId, Date.now());
+    ACTIVE = { dayId, startedAt: Date.now(), done: ticks || [], ...(ticks && { sid: row.id }) };
     save(LS.active, ACTIVE);
   }
   location.hash = `#session/${dayId}`;
@@ -999,7 +1026,7 @@ function finishSession() {
   ACTIVE = load(LS.active, null); // another tab may have finished it already
   if (!ACTIVE) { location.hash = ''; return; }
   const d = getDay(ACTIVE.dayId);
-  const row = addSession(ACTIVE.dayId, ACTIVE.done.length, isStale(ACTIVE) && ACTIVE.lastAt);
+  const row = saveWorkout(ACTIVE, isStale(ACTIVE) ? ACTIVE.lastAt || ACTIVE.startedAt : Date.now());
   ACTIVE = null; localStorage.removeItem(LS.active);
   confetti();
   toast(`${d ? d.emoji + ' ' : ''}Crushed it — ${row.exercises_done} exercise${row.exercises_done === 1 ? '' : 's'} done!`);

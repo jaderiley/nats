@@ -171,6 +171,46 @@ cases['use: Start again on the same day carries on; starting another day keeps t
   t.run("startSession('fri')"); // nothing ticked on Thursday: no workout
   assert.deepStrictEqual(workouts(t), [['mon', 2]]);
 };
+cases['use: back to a workout of earlier today: the ticks are there again and it stays one workout'] = async () => {
+  const srv = server(), A = phone(srv, 'A'), t = A.open(); await settle();
+  tick(t, 'mon', 2); t.run("startSession('tue')"); await settle();
+  t.run("startSession('mon')");
+  assert.strictEqual(t.run('ACTIVE.done.length'), 2, 'ticks shown again');
+  t.run("toggleDone(getDay('mon').exercises[2].id); finishSession()"); await settle(60);
+  const cloud = () => [...srv.sessions.values()].map((s) => [s.day_id, s.exercises_done]);
+  for (const w of [workouts(t), cloud()]) assert.deepStrictEqual(w, [['mon', 3]]);
+  // a tick taken off counts too, and only looking changes nothing
+  t.run("startSession('mon'); toggleDone(getDay('mon').exercises[0].id); finishSession()"); await settle(60);
+  for (const w of [workouts(t), cloud()]) assert.deepStrictEqual(w, [['mon', 2]]);
+  t.run("startSession('mon'); startSession('tue')"); await settle(60);
+  assert.deepStrictEqual(cloud(), [['mon', 2]]); assert.strictEqual(t.run('PENDING.length'), 0);
+  // another device: it only knows the number, so the larger one stays
+  const B = phone(srv, 'B'), b = B.open(); await settle(60);
+  tick(b, 'mon', 1); b.run('finishSession()'); await settle(60); assert.deepStrictEqual(cloud(), [['mon', 2]]);
+  tick(b, 'mon', 4); b.run('finishSession()'); await settle(60);
+  assert.deepStrictEqual(cloud(), [['mon', 4]]);
+  // undone, or on another date: a new workout
+  t.run('sync()'); await settle(60); t.run("undoWorkout(SESSIONS[0].id)"); await settle(60);
+  tick(t, 'mon', 1); t.run('finishSession()'); await settle(60); assert.deepStrictEqual(cloud(), [['mon', 1]]);
+  t.run('SESSIONS[0].completed_at = new Date(Date.now() - 864e5).toISOString(); save(LS.sessions, SESSIONS)');
+  tick(t, 'mon', 1); t.run('finishSession()'); assert.strictEqual(workouts(t).length, 2);
+};
+cases['use: a workout added to while its first save is on the way, offline, or refused: the newest number goes up'] = async () => {
+  for (const how of ['slow', 'read', 'offline', 'refused']) {
+    const srv = server(), A = phone(srv, 'A'), t = A.open(); await settle();
+    let go; const gate = new Promise((r) => { go = r; });
+    if (how === 'slow') srv.hook = ({ method, url }) => (method === 'POST' && url.includes('/sessions') ? { before: gate } : {});
+    if (how === 'refused') srv.hook = ({ method, url }) => (method === 'POST' && url.includes('/sessions') ? { status: 400 } : {});
+    tick(t, 'mon', 1); t.run('finishSession()'); await settle(60);
+    if (how === 'read') srv.hook = ({ method, url }) => (method === 'GET' && url.includes('/sessions') ? { after: gate } : {});
+    if (how === 'read') { t.run('sync()'); await settle(); }
+    if (how === 'offline') A.offline();
+    t.run("startSession('mon'); toggleDone(getDay('mon').exercises[1].id); finishSession()"); await settle();
+    srv.hook = null; go(); if (how === 'offline') A.reconnect(); if (how === 'refused') t.run('retrySync()'); await settle(80);
+    assert.deepStrictEqual([...srv.sessions.values()].map((s) => s.exercises_done), [2], how);
+    assert.deepStrictEqual(workouts(t), [['mon', 2]], how); assert.strictEqual(t.run('PENDING.length + FAILED.length'), 0, how);
+  }
+};
 for (const way of ['reconnect', 'restart', 'backup']) {
   cases[`1 stale plan, different days (${way})`] = async () => {
     const { srv, A, a, b } = await pair();
