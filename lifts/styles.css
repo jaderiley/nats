@@ -303,7 +303,7 @@ a { color: var(--pink); text-decoration: none; }
 .edit-field label { display: block; font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 6px; }
 .edit-field input {
   width: 100%; padding: 13px 14px; border-radius: 14px; border: 2px solid var(--line);
-  background: var(--card); font-weight: 600; font-size: 15px;
+  background: var(--card); font-weight: 600; font-size: 16px; /* under 16px an iPhone zooms in on tap and stays there */
 }
 .edit-field input:focus { outline: none; border-color: var(--pink); }
 .edit-mins { display: flex; gap: 10px; }
@@ -314,7 +314,7 @@ a { color: var(--pink); text-decoration: none; }
 .edit-ex-row .name { flex: 1; font-weight: 600; font-size: 14.5px; min-width: 0; }
 .edit-ex-name {
   flex: 1; min-width: 0; padding: 9px 11px; border-radius: 11px; border: 2px solid var(--line);
-  background: #FFFDFD; font-weight: 600; font-size: 14.5px;
+  background: #FFFDFD; font-weight: 600; font-size: 16px;
 }
 .edit-ex-name:focus { outline: none; border-color: var(--pink); }
 .mini-btn {
@@ -326,7 +326,7 @@ a { color: var(--pink); text-decoration: none; }
 .add-row { display: flex; gap: 9px; margin-top: 12px; }
 .add-row input {
   flex: 1; padding: 13px 14px; border-radius: 14px; border: 2px dashed #EFD5DD;
-  background: transparent; font-weight: 600; font-size: 14.5px; min-width: 0;
+  background: transparent; font-weight: 600; font-size: 16px; min-width: 0;
 }
 .add-row input:focus { outline: none; border-color: var(--pink); }
 .add-row button { padding: 0 18px; border-radius: 14px; background: var(--grad); color: #fff; font-weight: 800; }
