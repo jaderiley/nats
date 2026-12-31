@@ -1101,13 +1101,14 @@ function delLog(id) {
 function chartSVG(logsDesc, valOf, unit) {
   valOf = valOf || ((p) => Number(p.weight));
   unit = unit || 'kg';
-  const W = 320, H = 150, padL = 34, padR = 14, padT = 18, padB = 26;
+  const W = 320, H = 150, padL = 44, padR = 18, padT = 18, padB = 26;
   const pts = logsDesc.slice(0, 14).reverse(); // oldest → newest, last 14
   const ws = pts.map((p) => valOf(p));
   const min = Math.min(...ws), max = Math.max(...ws);
   const span = max - min || 1;
   const x = (i) => padL + (pts.length === 1 ? (W - padL - padR) / 2 : (i / (pts.length - 1)) * (W - padL - padR));
   const y = (w) => padT + (1 - (w - min) / span) * (H - padT - padB);
+  const lbl = (v) => Number(v.toFixed(unit === 'kg' ? 2 : 0)) + unit; // 22.5kg is not 23kg
   const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(valOf(p)).toFixed(1)}`).join(' ');
   const area = `${line} L${x(pts.length - 1).toFixed(1)},${H - padB} L${x(0).toFixed(1)},${H - padB} Z`;
   const maxW = Math.max(...ws);
@@ -1121,8 +1122,8 @@ function chartSVG(logsDesc, valOf, unit) {
     <defs><linearGradient id="ag" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#ED5C86" stop-opacity="0.25"/><stop offset="100%" stop-color="#ED5C86" stop-opacity="0"/>
     </linearGradient></defs>
-    <text x="4" y="${y(max) + 4}" font-size="10" fill="#A08894">${Math.round(max)}${unit}</text>
-    <text x="4" y="${y(min) + 4}" font-size="10" fill="#A08894">${Math.round(min)}${unit}</text>
+    <text x="4" y="${y(max) + 4}" font-size="10" fill="#A08894">${lbl(max)}</text>
+    <text x="4" y="${y(min) + 4}" font-size="10" fill="#A08894">${lbl(min)}</text>
     <path d="${area}" fill="url(#ag)"/>
     <path d="${line}" fill="none" stroke="#ED5C86" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
     ${dots}${firstLbl}${lastLbl}
